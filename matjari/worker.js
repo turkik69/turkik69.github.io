@@ -410,6 +410,7 @@ async function handle(env, req) {
       return err("كلمة المرور غير صحيحة", 401);
     for (const r of await listSubRequests(env))
       if (r.slug === seller.slug) await env.MATJARI.delete("subreq:" + r.id);
+    await env.MATJARI.delete("msgs:" + seller.slug);
     const log = (await getJSON(env, "subaudit")) || [];
     await putJSON(env, "subaudit", log.map(e =>
       e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
@@ -425,6 +426,15 @@ async function handle(env, req) {
     const record = (await getJSON(env, "ratings:" + seller.slug)) || { list: [], byOrder: {} };
     const ps = planState(store);
     const subscriptions = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
+    const myThread = (await getJSON(env, "msgs:" + seller.slug)) || { list: [] };
+    let adminUnread = 0;
+    if (isAdmin) {
+      const listed = await env.MATJARI.list({ prefix: "msgs:" });
+      for (const k of listed.keys) {
+        const t = await getJSON(env, k.name);
+        adminUnread += (t?.list || []).filter(x => x.from === "seller" && !x.readByAdmin).length;
+      }
+    }
     const visibleIds = new Set(visibleProducts(store, ps).map(p => p.id));
     const featuredIds = new Set((store.products || []).filter(p => p.featured)
       .slice(0, ps.featuredAllowance).map(p => p.id));
@@ -439,6 +449,9 @@ async function handle(env, req) {
       plan: { ...ps, activeCount: activeProducts(store).length,
         featuredCount: (store.products || []).filter(p => p.featured).length },
       subscriptions,
+      messages: myThread.list,
+      unreadMessages: myThread.list.filter(x => x.from === "admin" && !x.readBySeller).length,
+      adminUnread,
       plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })) });
   }
 
@@ -470,6 +483,29 @@ async function handle(env, req) {
     await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
       package: pkg, amount: def.price, requestId: request.id });
     return json({ ok: true, request });
+  }
+
+  /* ---- seller <-> platform admin messaging (inquiries) ---- */
+  if (path === "/api/messages" && req.method === "GET") {
+    const thread = (await getJSON(env, "msgs:" + seller.slug)) || { list: [] };
+    let changed = false;
+    for (const x of thread.list) if (x.from === "admin" && !x.readBySeller) { x.readBySeller = true; changed = true; }
+    if (changed) await putJSON(env, "msgs:" + seller.slug, thread);
+    return json({ ok: true, messages: thread.list });
+  }
+  if (path === "/api/messages" && req.method === "POST") {
+    const text = clean(body.text, 1000);
+    if (!text) return err("اكتبي رسالتك أولًا");
+    const thread = (await getJSON(env, "msgs:" + seller.slug)) || { list: [] };
+    const today = new Date().toISOString().slice(0, 10);
+    if (thread.list.filter(x => x.from === "seller" && x.at.slice(0, 10) === today).length >= 20)
+      return err("وصلتِ حد رسائل اليوم للإدارة، انتظري ردها أو راسلي الدعم", 429);
+    const msg = { id: uid("msg_"), from: "seller", text, at: new Date().toISOString(),
+      readByAdmin: false, readBySeller: true };
+    thread.list.push(msg);
+    thread.list = thread.list.slice(-200);
+    await putJSON(env, "msgs:" + seller.slug, thread);
+    return json({ ok: true, message: msg, messages: thread.list });
   }
 
   /* ---- subscriptions: admin (مسؤولة النظام) ---- */
@@ -543,6 +579,43 @@ async function handle(env, req) {
         package: request.package, amount: request.amount, requestId: request.id,
         reason: request.rejectReason || "" });
       return json({ ok: true, request });
+    }
+    if (path === "/api/admin/messages" && req.method === "GET") {
+      const listed = await env.MATJARI.list({ prefix: "msgs:" });
+      const threads = [];
+      for (const k of listed.keys) {
+        const slug = k.name.slice(5);
+        const t = await getJSON(env, k.name);
+        if (!t?.list?.length) continue;
+        const st = await loadStore(env, slug);
+        threads.push({ slug, storeName: st ? st.name : slug, messages: t.list,
+          unread: t.list.filter(x => x.from === "seller" && !x.readByAdmin).length,
+          lastAt: t.list[t.list.length - 1].at });
+      }
+      threads.sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+      return json({ ok: true, threads });
+    }
+    m = path.match(/^\/api\/admin\/messages\/([a-z0-9-]+)$/);
+    if (m && req.method === "POST") {
+      const text = clean(body.text, 1000);
+      if (!text) return err("اكتبي الرد أولًا");
+      const target = await loadStore(env, m[1]);
+      if (!target) return err("المتجر غير موجود", 404);
+      const thread = (await getJSON(env, "msgs:" + m[1])) || { list: [] };
+      for (const x of thread.list) if (x.from === "seller") x.readByAdmin = true;
+      const msg = { id: uid("msg_"), from: "admin", text, at: new Date().toISOString(),
+        readByAdmin: true, readBySeller: false };
+      thread.list.push(msg);
+      thread.list = thread.list.slice(-200);
+      await putJSON(env, "msgs:" + m[1], thread);
+      return json({ ok: true, message: msg, messages: thread.list });
+    }
+    m = path.match(/^\/api\/admin\/messages\/([a-z0-9-]+)\/read$/);
+    if (m && req.method === "POST") {
+      const thread = (await getJSON(env, "msgs:" + m[1])) || { list: [] };
+      for (const x of thread.list) if (x.from === "seller") x.readByAdmin = true;
+      await putJSON(env, "msgs:" + m[1], thread);
+      return json({ ok: true });
     }
     return err("غير موجود", 404);
   }

@@ -574,8 +574,10 @@ async function viewDashboard(tab = "overview") {
   const store = me.store, orders = me.orders || [];
   const sales = orders.filter(o => o.status !== "cancelled").reduce((a, o) => a + o.total, 0);
   const newCount = orders.filter(o => o.status === "new").length;
-  const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["plans","👑 الاشتراك"],["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"],
-    ...(me.isAdmin ? [["admin","🛡️ طلبات الاشتراك"]] : [])];
+  const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["plans","👑 الاشتراك"],
+    ["messages","✉️ مراسلة الإدارة" + (me.unreadMessages ? ` (${me.unreadMessages})` : "")],
+    ["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"],
+    ...(me.isAdmin ? [["admin","🛡️ طلبات الاشتراك" + (me.adminUnread ? ` ✉️${me.adminUnread}` : "")]] : [])];
   let body = "";
   if (tab === "overview") {
     body = `${planBannerHTML(me)}<div class="stats">
@@ -706,6 +708,15 @@ async function viewDashboard(tab = "overview") {
           ${r.status === "approved" ? `<div class="hint">فعّلت من ${fmtDate(r.planSince)} إلى ${fmtDate(r.planExpiresAt)}</div>` : ""}
           ${r.status === "rejected" ? `<div class="hint" style="color:var(--bad)">سبب الرفض: ${esc(r.rejectReason || "")}</div>` : ""}
         </div>`).join("")}` : ""}`;
+  } else if (tab === "messages") {
+    body = `<h2 class="section-title" style="margin-top:0">✉️ مراسلة إدارة متجري</h2>
+      <p class="hint" style="color:var(--muted)">اسألي الإدارة عن اشتراكك أو تأكيد تحويلك أو حسابك، وسيصلك الرد هنا داخل التطبيق.</p>
+      <div id="thread-box" class="loading">جارٍ تحميل المحادثة…</div>
+      <form class="form card" id="msg-form" style="margin-top:14px">
+        <div class="field"><label>رسالتك للإدارة</label>
+          <textarea name="text" rows="3" required maxlength="1000" placeholder="مثال: حوّلت مبلغ الاشتراك اليوم، متى يُفعَّل؟"></textarea></div>
+        <button class="btn primary" type="submit" id="msg-send">إرسال للإدارة</button>
+      </form>`;
   } else if (tab === "admin" && me.isAdmin) {
     body = `<h2 class="section-title" style="margin-top:0">🛡️ طلبات الاشتراك — مسؤولة النظام</h2>
       <div id="admin-box" class="loading">جارٍ تحميل الطلبات…</div>`;
@@ -818,6 +829,7 @@ async function viewDashboard(tab = "overview") {
   if (tab === "plans") {
     app.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => subscriptionRequestModal(b.dataset.plan));
   }
+  if (tab === "messages") loadThread();
   if (tab === "admin" && me.isAdmin) loadAdminBox();
   hydrateCovers();
   if (tab === "settings") {
@@ -877,7 +889,7 @@ async function viewDashboard(tab = "overview") {
     if (avatarRemove) avatarRemove.onclick = () => { avatarData = ""; drawAvatarPrev(""); toast("ستُزال الصورة عند الحفظ"); };
     document.getElementById("export-data").onclick = () => {
       const blob = new Blob([JSON.stringify({ store, orders, trust: me.trust || null, ratings: me.ratings || [],
-        plan: me.plan || null, subscriptions: me.subscriptions || [] }, null, 2)], { type: "application/json" });
+        plan: me.plan || null, subscriptions: me.subscriptions || [], messages: me.messages || [] }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = "matjari-" + store.slug + ".json"; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -985,12 +997,48 @@ async function subscriptionRequestModal(pkg) {
     }
   };
 }
+const msgTime = iso => new Date(iso).toLocaleString("ar-OM", { dateStyle: "medium", timeStyle: "short" });
+function threadHTML(messages, mineFrom) {
+  if (!messages.length)
+    return `<div class="empty"><div class="eic">✉️</div><p>لا رسائل بعد. اكتبي استفسارك للإدارة تحت.</p></div>`;
+  return `<div class="thread">${messages.map(x => `
+    <div class="bubble ${x.from === mineFrom ? "mine" : "theirs"}">
+      <div class="bubble-who">${x.from === "admin" ? "🛡️ إدارة متجري" : "أنت"}</div>
+      <div>${esc(x.text)}</div><div class="bubble-at">${msgTime(x.at)}</div>
+    </div>`).join("")}</div>`;
+}
+async function loadThread() {
+  const box = document.getElementById("thread-box");
+  if (!box) return;
+  try {
+    const { messages } = await api("/api/messages");
+    box.className = "";
+    box.innerHTML = threadHTML(messages, "seller");
+    box.scrollIntoView({ block: "end" });
+  } catch (e) { box.innerHTML = esc(e.message); }
+  const form = document.getElementById("msg-form");
+  if (form) form.onsubmit = async e => {
+    e.preventDefault();
+    const btn = document.getElementById("msg-send");
+    btn.disabled = true; btn.textContent = "جارٍ الإرسال…";
+    try {
+      const { messages } = await api("/api/messages", { method: "POST",
+        body: { text: new FormData(e.target).get("text") } });
+      e.target.reset();
+      box.innerHTML = threadHTML(messages, "seller");
+      toast("وصلت رسالتك للإدارة 🌸");
+    } catch (err) { toast(err.message, true); }
+    btn.disabled = false; btn.textContent = "إرسال للإدارة";
+  };
+}
 async function loadAdminBox() {
   const box = document.getElementById("admin-box");
   if (!box) return;
-  let data;
-  try { data = await api("/api/admin/subscriptions"); }
-  catch (e) { box.innerHTML = esc(e.message); return; }
+  let data, inbox = { threads: [] };
+  try {
+    data = await api("/api/admin/subscriptions");
+    inbox = await api("/api/admin/messages");
+  } catch (e) { box.innerHTML = esc(e.message); return; }
   const pending = data.requests.filter(r => r.status === "pending");
   const decided = data.requests.filter(r => r.status !== "pending");
   const reqHTML = r => `<div class="order">
@@ -1016,6 +1064,18 @@ async function loadAdminBox() {
         <button class="btn primary" type="submit">حفظ بيانات التحويل</button>
       </form>
     </div>
+    <h3 style="color:var(--plum)">✉️ رسائل البائعات (${inbox.threads.reduce((a, t) => a + t.unread, 0)} غير مقروءة)</h3>
+    ${inbox.threads.length ? inbox.threads.map(t => `<div class="card" style="margin-bottom:12px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <b style="color:var(--plum)">${esc(t.storeName)}</b>
+        ${t.unread ? `<span class="status st-new">${t.unread} جديدة</span>` : ""}
+        <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${msgTime(t.lastAt)}</span></div>
+      <div style="margin-top:10px">${threadHTML(t.messages.slice(-6), "admin")}</div>
+      <form class="form" data-reply="${esc(t.slug)}" style="margin-top:10px">
+        <div class="field"><textarea name="text" rows="2" required maxlength="1000" placeholder="ردك على ${esc(t.storeName)}…"></textarea></div>
+        <button class="btn primary small" type="submit">إرسال الرد</button>
+      </form></div>`).join("")
+      : `<div class="empty"><div class="eic">✉️</div><p>لا رسائل من البائعات بعد.</p></div>`}
     <h3 style="color:var(--plum)">بانتظار القرار (${pending.length})</h3>
     ${pending.length ? pending.map(reqHTML).join("") : `<div class="empty"><div class="eic">✅</div><p>لا طلبات معلقة الآن.</p></div>`}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:16px 0">
@@ -1030,6 +1090,13 @@ async function loadAdminBox() {
     </div>
     ${(data.audit || []).length ? `<h3 style="color:var(--plum)">سجل القرارات</h3>
       <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
+  box.querySelectorAll("[data-reply]").forEach(f => f.onsubmit = async e => {
+    e.preventDefault();
+    try { await api("/api/admin/messages/" + f.dataset.reply, { method: "POST",
+      body: { text: new FormData(f).get("text") } });
+      toast("أُرسل الرد للبائعة 🌸"); loadAdminBox(); }
+    catch (err) { toast(err.message, true); }
+  });
   box.querySelectorAll("[data-receipt]").forEach(b => b.onclick = () => {
     const r = data.requests.find(x => x.id === b.dataset.receipt);
     openModal(`<h2>إيصال تحويل ${esc(r.storeName)}</h2><img src="${r.receipt}" alt="إيصال التحويل" style="width:100%;border-radius:16px">`);
