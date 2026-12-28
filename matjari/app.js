@@ -1,12 +1,36 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.6";
+const VERSION = "1.0.7";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const omr = n => (Number(n)||0).toFixed(3) + " ر.ع";
 const token = () => localStorage.getItem("matjari_token") || "";
+const storeSlug = () => localStorage.getItem("matjari_store_slug") || "";
+/* Every account is created together with its store, so a live session means a
+   registered store. The slug is cached on login/register/me; a session from
+   before 1.0.7 has a token but no cached slug, so it is verified once at boot
+   and treated as a store owner meanwhile — «افتحي متجرك مجانًا» never flashes
+   at a seller who already has a store. */
+let sessionChecked = !token() || !!storeSlug();
+const hasStore = () => !!token() && (sessionChecked ? !!storeSlug() : true);
+function setSession(tok, slug) {
+  if (tok) localStorage.setItem("matjari_token", tok);
+  if (slug) localStorage.setItem("matjari_store_slug", slug);
+  sessionChecked = true;
+}
+function clearSession() {
+  localStorage.removeItem("matjari_token");
+  localStorage.removeItem("matjari_store_slug");
+  sessionChecked = true;
+}
+async function verifySession() {
+  if (!token() || storeSlug()) return;
+  try { const me = await api("/api/me"); setSession("", me.store && me.store.slug); }
+  catch { clearSession(); }
+  renderTopbar(); route();
+}
 let toastTimer;
 function toast(msg, isErr) {
   const t = document.getElementById("toast");
@@ -26,19 +50,23 @@ async function api(path, opts = {}) {
 }
 function storeUrl(slug) { return location.origin + location.pathname + "#/s/" + slug; }
 function renderTopbar() {
-  const logged = !!token();
+  const owner = hasStore();
   topbar.innerHTML = `<div class="topbar-in">
     <a class="brand" href="#/"><span class="bicon">🧺</span> متجري</a>
     <nav>
       <a class="btn small ghost hide-sm" href="#/s/demo">المتجر التجريبي</a>
-      ${logged
+      ${owner
         ? `<a class="btn small primary" href="#/dashboard">لوحة متجري</a>
            <button class="btn small ghost" id="logout-btn">خروج</button>`
-        : `<a class="btn small ghost" href="#/login">دخول البائعة</a>
-           <a class="btn small primary" href="#/register">افتحي متجرك</a>`}
+        : `${token() ? "" : `<a class="btn small ghost" href="#/login">دخول البائعة</a>`}
+           <a class="btn small primary" href="#/register">افتحي متجرك</a>
+           ${token() ? `<button class="btn small ghost" id="logout-btn">خروج</button>` : ""}`}
     </nav></div>`;
   const lo = document.getElementById("logout-btn");
-  if (lo) lo.onclick = () => { localStorage.removeItem("matjari_token"); toast("تم تسجيل الخروج"); location.hash = "#/"; renderTopbar(); };
+  if (lo) lo.onclick = () => {
+    clearSession(); toast("تم تسجيل الخروج"); renderTopbar();
+    if (location.hash === "#/" || !location.hash) route(); else location.hash = "#/";
+  };
 }
 function footer() {
   return `<div class="footer">متجري — صفحة متجر عربية للأسر المنتجة في عُمان 🇴🇲<br>
@@ -204,7 +232,9 @@ async function viewHome() {
     <h1>متجرك المنزلي… برابط واحد يصل زبوناتك</h1>
     <p>صفحة عربية بمنتجاتك وأسعارك بالريال، سلة تصنع طلب واتساب منظمًا بلا حساب للزبونة، وفاتورة عربية بضغطة. بلا إعادة كتابة الأسعار في كل محادثة.</p>
     <div class="cta">
-      <a class="btn primary" href="#/register">🧺 افتحي متجرك مجانًا</a>
+      ${hasStore()
+        ? `<a class="btn primary" href="#/dashboard">🧺 لوحة متجري</a>`
+        : `<a class="btn primary" href="#/register">🧺 افتحي متجرك مجانًا</a>`}
       <a class="btn ghost" href="#/s/demo">جرّبي المتجر التجريبي</a>
     </div>
   </section>
@@ -266,8 +296,11 @@ async function viewStore(slug) {
   try { store = (await api("/api/store/" + slug)).store; }
   catch (e) {
     app.innerHTML = `<div class="empty"><div class="eic">🔍</div><h2>المتجر غير موجود</h2>
-      <p>تأكدي من الرابط، أو افتحي متجرك الخاص.</p>
-      <a class="btn primary" href="#/register">افتحي متجرك</a></div>${footer()}`;
+      ${hasStore()
+        ? `<p>تأكدي من الرابط.</p>
+           <a class="btn primary" href="#/dashboard">لوحة متجري</a>`
+        : `<p>تأكدي من الرابط، أو افتحي متجرك الخاص.</p>
+           <a class="btn primary" href="#/register">افتحي متجرك</a>`}</div>${footer()}`;
     return;
   }
   const cartKey = "matjari_cart_" + slug;
@@ -474,6 +507,7 @@ function showInvoice(store, o) {
 
 /* ---------- Auth ---------- */
 function viewLogin() {
+  if (hasStore()) { location.hash = "#/dashboard"; return; }
   app.innerHTML = `<div style="max-width:480px;margin:26px auto">
     <div class="card" style="padding:26px">
       <h1 style="margin:0 0 4px;color:var(--plum)">أهلًا بعودتك 🧺</h1>
@@ -490,12 +524,13 @@ function viewLogin() {
     const fd = new FormData(e.target);
     try {
       const res = await api("/api/login", { method: "POST", body: { email: fd.get("email"), password: fd.get("password") } });
-      localStorage.setItem("matjari_token", res.token);
+      setSession(res.token, res.store && res.store.slug);
       renderTopbar(); toast("أهلًا بك في متجرك 🌸"); location.hash = "#/dashboard";
     } catch (err) { toast(err.message, true); }
   };
 }
 function viewRegister() {
+  if (hasStore()) { location.hash = "#/dashboard"; return; }
   app.innerHTML = `<div style="max-width:560px;margin:26px auto">
     <div class="card" style="padding:26px">
       <h1 style="margin:0 0 4px;color:var(--plum)">افتحي متجرك 🧺</h1>
@@ -533,7 +568,7 @@ function viewRegister() {
         wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"), tagline: fd.get("tagline"),
         email: fd.get("email"), password: fd.get("password"), category: fd.get("category"),
       }});
-      localStorage.setItem("matjari_token", res.token);
+      setSession(res.token, res.store && res.store.slug);
       renderTopbar(); toast("مبارك! متجرك جاهز، أضيفي أول منتج 🌸"); location.hash = "#/dashboard";
     } catch (err) { toast(err.message, true); }
   };
@@ -568,16 +603,17 @@ async function viewDashboard(tab = "overview") {
   let me;
   try { me = await api("/api/me"); }
   catch (e) {
-    localStorage.removeItem("matjari_token"); renderTopbar();
+    clearSession(); renderTopbar();
     toast("انتهت جلستك، سجّلي دخولك من جديد", true); location.hash = "#/login"; return;
   }
+  setSession("", me.store && me.store.slug);
   const store = me.store, orders = me.orders || [];
   const sales = orders.filter(o => o.status !== "cancelled").reduce((a, o) => a + o.total, 0);
   const newCount = orders.filter(o => o.status === "new").length;
   const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["plans","👑 الاشتراك"],
     ["messages","✉️ مراسلة الإدارة" + (me.unreadMessages ? ` (${me.unreadMessages})` : "")],
     ["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"],
-    ...(me.isAdmin ? [["admin","🛡️ طلبات الاشتراك" + (me.adminUnread ? ` ✉️${me.adminUnread}` : "")]] : [])];
+    ...(me.isAdmin ? [["admin","🛡️ الإدارة" + (me.adminUnread ? ` ✉️${me.adminUnread}` : "")]] : [])];
   let body = "";
   if (tab === "overview") {
     body = `${planBannerHTML(me)}<div class="stats">
@@ -718,7 +754,7 @@ async function viewDashboard(tab = "overview") {
         <button class="btn primary" type="submit" id="msg-send">إرسال للإدارة</button>
       </form>`;
   } else if (tab === "admin" && me.isAdmin) {
-    body = `<h2 class="section-title" style="margin-top:0">🛡️ طلبات الاشتراك — إدارة المتجر</h2>
+    body = `<h2 class="section-title" style="margin-top:0">🛡️ إدارة المتجر</h2>
       <div id="admin-box" class="loading">جارٍ تحميل الطلبات…</div>`;
   } else if (tab === "settings") {
     body = `<h2 class="section-title" style="margin-top:0">إعدادات المتجر</h2>
@@ -773,12 +809,18 @@ async function viewDashboard(tab = "overview") {
   }
   app.innerHTML = `
     ${storeHeadHTML(store, true)}
-    <p style="color:var(--muted);margin:8px 2px 0">${esc(me.email)} · <a href="#/s/${esc(store.slug)}">معاينة متجرك كما تراه الزبونة ←</a></p>
+    <p style="color:var(--muted);margin:8px 2px 0"><a href="#/s/${esc(store.slug)}">معاينة متجرك كما تراه الزبونة ←</a></p>
+    ${(me.notices || []).map(n => `<div class="plan-banner warn" style="margin-top:10px">🛡️ ${esc(n.text)}
+      <button class="btn small ghost" data-dismiss-notice="${esc(n.id)}" style="margin-inline-start:8px">فهمت</button></div>`).join("")}
     <div style="height:14px"></div>
     <div class="tabs">${tabs.map(([k,v]) => `<button data-tab="${k}" class="${tab===k?"on":""}">${v}</button>`).join("")}</div>
     ${body}
     ${footer()}`;
   app.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { location.hash = "#/dashboard/" + b.dataset.tab; });
+  app.querySelectorAll("[data-dismiss-notice]").forEach(b => b.onclick = async () => {
+    try { await api("/api/notices/dismiss", { method: "POST", body: { id: b.dataset.dismissNotice } }); viewDashboard(tab); }
+    catch (e) { toast(e.message, true); }
+  });
   const copyBtn = document.getElementById("copy-link");
   if (copyBtn) copyBtn.onclick = async () => {
     try { await navigator.clipboard.writeText(storeUrl(store.slug)); toast("نُسخ رابط متجرك 🌸"); }
@@ -809,7 +851,8 @@ async function viewDashboard(tab = "overview") {
     app.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
       const p = all.find(x => x.id === b.dataset.del);
       if (!confirm("حذف «" + p.name + "» نهائيًا؟")) return;
-      try { await api("/api/products/" + p.id, { method: "DELETE" }); toast("حُذف المنتج"); viewDashboard("products"); }
+      try { await api("/api/products/" + p.id, { method: "DELETE", body: {} });
+        toast("حُذف «" + p.name + "» من متجرك"); viewDashboard("products"); }
       catch (e) { toast(e.message, true); }
     });
   }
@@ -900,7 +943,7 @@ async function viewDashboard(tab = "overview") {
       if (!password) return;
       try {
         await api("/api/account", { method: "DELETE", body: { password } });
-        localStorage.removeItem("matjari_token"); renderTopbar();
+        clearSession(); renderTopbar();
         toast("حُذف حسابك ومتجرك"); location.hash = "#/";
       } catch (err) { toast(err.message, true); }
     };
@@ -1034,10 +1077,11 @@ async function loadThread() {
 async function loadAdminBox() {
   const box = document.getElementById("admin-box");
   if (!box) return;
-  let data, inbox = { threads: [] };
+  let data, inbox = { threads: [] }, moderation = { stores: [], audit: [], reasons: [] };
   try {
     data = await api("/api/admin/subscriptions");
     inbox = await api("/api/admin/messages");
+    moderation = await api("/api/admin/moderation");
   } catch (e) { box.innerHTML = esc(e.message); return; }
   const pending = data.requests.filter(r => r.status === "pending");
   const decided = data.requests.filter(r => r.status !== "pending");
@@ -1088,6 +1132,12 @@ async function loadAdminBox() {
       <form class="form" id="promote-form"><div class="field"><input name="email" type="email" required placeholder="بريد حسابها في متجري"></div>
       <button class="btn ghost" type="submit">منح الصلاحية</button></form>
     </div>
+    <h3 style="color:var(--plum)">🛡️ إشراف الإعلانات — حذف إعلان مخالف</h3>
+    <p class="hint" style="color:var(--muted)">ابحثي عن متجر أو منتج، واحذفي أي إعلان مخالف بسبب واضح يصل البائعة داخل التطبيق باسم «إدارة المتجر» فقط. بلاغات الزبونات عن المتاجر تصل بريد الدعم، ومن هنا يكون الحذف.</p>
+    <div class="field" style="margin-bottom:12px"><input id="mod-search" type="search" placeholder="ابحثي باسم المتجر أو المنتج أو رابط المتجر…"></div>
+    <div id="mod-list"></div>
+    ${(moderation.audit || []).length ? `<h3 style="color:var(--plum)">سجل حذف الإعلانات المخالفة</h3>
+      <div class="card">${moderation.audit.slice(0, 30).map(e => `<div class="goal-row"><span>حذف «${esc(e.productName || "")}» من ${esc(e.storeName || "")} — ${esc(e.reason || "")}${e.note ? " · " + esc(e.note) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}
     ${(data.audit || []).length ? `<h3 style="color:var(--plum)">سجل القرارات</h3>
       <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
   box.querySelectorAll("[data-reply]").forEach(f => f.onsubmit = async e => {
@@ -1141,6 +1191,55 @@ async function loadAdminBox() {
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     } catch (e) { toast(e.message, true); }
   };
+  const modList = document.getElementById("mod-list");
+  const drawMod = q => {
+    const needle = String(q || "").trim().toLowerCase();
+    const rows = [];
+    for (const st of moderation.stores) {
+      for (const p of st.products) {
+        const hay = (st.name + " " + st.slug + " " + p.name).toLowerCase();
+        if (needle && !hay.includes(needle)) continue;
+        rows.push({ st, p });
+      }
+    }
+    modList.innerHTML = rows.length ? rows.slice(0, 100).map(({ st, p }) => `
+      <div class="order">
+        <div class="head"><span class="no">${esc(p.name)}</span>
+          <span class="status ${p.available ? "st-delivered" : "st-cancelled"}">${p.available ? "ظاهر" : "مخفي"}</span>
+          <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${omr(p.price)}</span></div>
+        <div style="color:var(--muted)">متجر «${esc(st.name)}» (${esc(st.slug)})${st.wilayat ? " · " + esc(st.wilayat) : ""}${st.violations ? ` · ⚠️ مخالفات سابقة: ${st.violations}` : ""}</div>
+        ${p.desc ? `<div style="color:var(--muted)">${esc(p.desc)}</div>` : ""}
+        <div class="acts"><a class="btn small ghost" href="#/s/${esc(st.slug)}">معاينة المتجر</a>
+          <button class="btn small danger" data-mod-del="${esc(st.slug)}|${esc(p.id)}">🛡️ حذف إعلان مخالف</button></div>
+      </div>`).join("")
+      : `<div class="empty"><div class="eic">🛡️</div><p>لا إعلانات مطابقة للبحث.</p></div>`;
+    modList.querySelectorAll("[data-mod-del]").forEach(b => b.onclick = () => {
+      const [slug, pid] = b.dataset.modDel.split("|");
+      const st = moderation.stores.find(x => x.slug === slug);
+      const p = st && st.products.find(x => x.id === pid);
+      if (!st || !p) return;
+      openModal(`<h2>حذف إعلان مخالف 🛡️</h2>
+        <p>ستحذفين «<b>${esc(p.name)}</b>» من متجر «<b>${esc(st.name)}</b>» نهائيًا، وسيصل البائعة إشعار داخل التطبيق من «إدارة المتجر» بالسبب. طلباتها وفواتيرها السابقة محفوظة.</p>
+        <form class="form" id="mod-del-form">
+          <div class="field"><label>سبب الحذف *</label>
+            <select name="reason" required>${(moderation.reasons || []).map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("")}</select></div>
+          <div class="field"><label>ملاحظة للبائعة (اختيارية)</label>
+            <textarea name="note" rows="2" maxlength="500" placeholder="مثال: الصورة أو الوصف يحتاج تعديلًا قبل إعادة النشر بصورة صحيحة"></textarea></div>
+          <button class="btn danger" type="submit">تأكيد حذف «${esc(p.name)}» من «${esc(st.name)}»</button>
+        </form>`);
+      document.getElementById("mod-del-form").onsubmit = async e => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api("/api/admin/moderation/" + slug + "/products/" + pid + "/delete",
+            { method: "POST", body: { reason: fd.get("reason"), note: fd.get("note") } });
+          closeModal(); toast("حُذف الإعلان المخالف وأُشعرت البائعة 🛡️"); loadAdminBox();
+        } catch (err) { toast(err.message, true); }
+      };
+    });
+  };
+  const modSearch = document.getElementById("mod-search");
+  if (modSearch) { drawMod(""); modSearch.oninput = () => drawMod(modSearch.value); }
 }
 function productForm(store, p) {
   let photoData = p ? p.photo : "";
@@ -1213,6 +1312,7 @@ function route() {
 window.addEventListener("hashchange", route);
 renderTopbar();
 route();
+verifySession();
 setTimeout(() => document.getElementById("splash").classList.add("hide"), 1100);
 document.getElementById("splash").addEventListener("click", e => e.currentTarget.classList.add("hide"));
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.6";
+const VERSION = "matjari-v1.0.7";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -152,8 +152,21 @@ async function authSeller(env, req) {
   return seller ? { ...seller, token } : null;
 }
 function publicStore(s) {
-  const { owner, rating, verifiedOverride, plan, ...rest } = s; return rest;
+  const { owner, rating, verifiedOverride, plan, notices, removedListings, ...rest } = s; return rest;
 }
+/* Deleting a product also removes its ratings from the store aggregate so
+   no orphan rating inflates the store average. Order/invoice history keeps
+   its own name/price snapshot and is untouched. */
+function removeProductRatings(store, productId) {
+  const r = store.rating;
+  if (!r || !r.items || !r.items[productId]) return;
+  r.sum = Math.max(0, (r.sum || 0) - (r.items[productId].sum || 0));
+  r.count = Math.max(0, (r.count || 0) - (r.items[productId].count || 0));
+  delete r.items[productId];
+}
+const listingKey = (name, price) =>
+  String(name || "").trim().toLowerCase().replace(/\s+/g, " ") + "|" + money(price).toFixed(3);
+const MOD_REASONS = ["محتوى مخالف", "منتج ممنوع", "إعلان مضلل", "أخرى"];
 async function loadStore(env, slug) {
   if (slug === "demo") {
     const saved = await getJSON(env, "store:demo");
@@ -240,7 +253,14 @@ async function handle(env, req) {
   if (path === "/health") return json({ ok: true, version: VERSION, kv: !!env.MATJARI });
   let body = {};
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
-    try { body = await req.json(); } catch { return err("طلب غير صالح"); }
+    const raw = await req.text();
+    if (raw.trim()) {
+      try { body = JSON.parse(raw); }
+      catch {
+        console.error("invalid JSON body", req.method, path);
+        return err("تعذّرت قراءة الطلب، حدّثي الصفحة وحاولي مرة أخرى");
+      }
+    }
   }
 
   // ---- public storefront ----
@@ -420,6 +440,9 @@ async function handle(env, req) {
     const log = (await getJSON(env, "subaudit")) || [];
     await putJSON(env, "subaudit", log.map(e =>
       e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
+    const modlog = (await getJSON(env, "modaudit")) || [];
+    await putJSON(env, "modaudit", modlog.map(e =>
+      e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
     await env.MATJARI.delete("store:" + seller.slug);
     await env.MATJARI.delete("orders:" + seller.slug);
     await env.MATJARI.delete("ratings:" + seller.slug);
@@ -454,6 +477,7 @@ async function handle(env, req) {
         featuredEffective: featuredIds.has(p.id),
         hiddenByPlan: p.available && !visibleIds.has(p.id) })),
       trust: computeTrust(store, orders), ratings: record.list,
+      notices: store.notices || [],
       plan: { ...ps, activeCount: activeProducts(store).length,
         featuredCount: (store.products || []).filter(p => p.featured).length },
       subscriptions,
@@ -461,6 +485,12 @@ async function handle(env, req) {
       unreadMessages: myThread.list.filter(x => x.from === "admin" && !x.readBySeller).length,
       adminUnread,
       plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })) });
+  }
+
+  if (path === "/api/notices/dismiss" && req.method === "POST") {
+    store.notices = (store.notices || []).filter(n => n.id !== clean(body.id, 60));
+    await saveStore(env, store);
+    return json({ ok: true, notices: store.notices });
   }
 
   /* ---- subscriptions: seller side ---- */
@@ -629,6 +659,60 @@ async function handle(env, req) {
       await putJSON(env, "msgs:" + m[1], thread);
       return json({ ok: true });
     }
+    /* ---- moderation: admin may delete any violating listing ---- */
+    if (path === "/api/admin/moderation" && req.method === "GET") {
+      const listed = await env.MATJARI.list({ prefix: "store:" });
+      const audit = (await getJSON(env, "modaudit")) || [];
+      const violations = {};
+      for (const e of audit) violations[e.slug] = (violations[e.slug] || 0) + 1;
+      const stores = [];
+      for (const k of listed.keys.slice(0, 200)) {
+        const slug = k.name.slice(6);
+        if (slug === "demo") continue;
+        const st = await getJSON(env, k.name);
+        if (!st) continue;
+        stores.push({ slug: st.slug, name: st.name, wilayat: st.wilayat || "",
+          category: st.category || "", violations: violations[st.slug] || 0,
+          products: (st.products || []).map(p => ({ id: p.id, name: p.name, price: p.price,
+            desc: p.desc || "", photo: p.photo || "", emoji: p.emoji || "🛍️",
+            available: !!p.available, featured: !!p.featured })) });
+      }
+      stores.sort((a, b) => String(a.name).localeCompare(String(b.name), "ar"));
+      return json({ ok: true, stores, audit: audit.slice(0, 100), reasons: MOD_REASONS });
+    }
+    m = path.match(/^\/api\/admin\/moderation\/([a-z0-9-]+)\/products\/([\w-]+)\/delete$/);
+    if (m && req.method === "POST") {
+      const reason = clean(body.reason, 60);
+      const note = clean(body.note, 500);
+      if (!MOD_REASONS.includes(reason)) return err("اختاري سبب حذف الإعلان أولًا");
+      const target = await loadStore(env, m[1]);
+      if (!target || target.demo) return err("المتجر غير موجود", 404);
+      const i = (target.products || []).findIndex(x => x.id === m[2]);
+      if (i < 0) return err("المنتج غير موجود، ربما حُذف من قبل", 404);
+      const [removed] = target.products.splice(i, 1);
+      removeProductRatings(target, removed.id);
+      target.removedListings = [...(target.removedListings || []),
+        { key: listingKey(removed.name, removed.price), name: removed.name,
+          price: removed.price, reason, at: new Date().toISOString() }].slice(-100);
+      const notice = { id: uid("ntc_"), kind: "listing-removed",
+        text: "حذفت إدارة المتجر إعلان «" + removed.name + "» من متجرك لسبب: " + reason +
+          (note ? " — " + note : "") +
+          ". لا يمكن إعادة نشر نفس الإعلان دون تغيير؛ عدّليه بما يزيل المخالفة أو راسلي الإدارة من تبويب «مراسلة الإدارة».",
+        at: new Date().toISOString() };
+      target.notices = [...(target.notices || []), notice].slice(-20);
+      await saveStore(env, target);
+      const thread = (await getJSON(env, "msgs:" + target.slug)) || { list: [] };
+      thread.list.push({ id: uid("msg_"), from: "admin", text: notice.text,
+        at: notice.at, readByAdmin: true, readBySeller: false });
+      thread.list = thread.list.slice(-200);
+      await putJSON(env, "msgs:" + target.slug, thread);
+      const audit = (await getJSON(env, "modaudit")) || [];
+      audit.unshift({ action: "delete-listing", byRole: "admin", slug: target.slug,
+        storeName: target.name, productId: removed.id, productName: removed.name,
+        reason, note, at: notice.at });
+      await putJSON(env, "modaudit", audit.slice(0, 500));
+      return json({ ok: true, removed: { id: removed.id, name: removed.name } });
+    }
     return err("غير موجود", 404);
   }
   if (path === "/api/store" && req.method === "PUT") {
@@ -659,6 +743,10 @@ async function handle(env, req) {
     store.products = store.products || [];
     if (body.available !== false && ps.cap !== null && activeProducts(store).length >= ps.cap)
       return err("وصلتِ حد باقتك (" + ps.cap + " منتجات نشطة في " + ps.label + "). رقّي اشتراكك من تبويب «الاشتراك» لعرض منتجات أكثر، أو أخفي منتجًا أولًا.", 403);
+    if ((store.removedListings || []).some(r => r.key === listingKey(name, price)))
+      return err("هذا الإعلان حذفته إدارة المتجر من قبل لمخالفة (" +
+        (store.removedListings.find(r => r.key === listingKey(name, price)) || {}).reason +
+        ")، فلا يمكن إعادة نشره كما هو. غيّري المنتج بما يزيل المخالفة أو راسلي الإدارة من تبويب «مراسلة الإدارة».", 403);
     const wantFeatured = !!body.featured;
     if (wantFeatured && store.products.filter(x => x.featured).length >= ps.featuredAllowance)
       return err(ps.featuredAllowance
@@ -674,7 +762,10 @@ async function handle(env, req) {
   if (m && (req.method === "PUT" || req.method === "DELETE")) {
     const i = (store.products || []).findIndex(x => x.id === m[1]);
     if (i < 0) return err("المنتج غير موجود", 404);
-    if (req.method === "DELETE") store.products.splice(i, 1);
+    if (req.method === "DELETE") {
+      const [removed] = store.products.splice(i, 1);
+      removeProductRatings(store, removed.id);
+    }
     else {
       const p = store.products[i];
       if (body.name !== undefined) p.name = clean(body.name, 100) || p.name;
