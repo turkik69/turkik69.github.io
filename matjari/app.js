@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.10";
+const VERSION = "1.0.11";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -48,6 +48,10 @@ async function api(path, opts = {}) {
   if (!r.ok || data.ok === false) throw new Error(data.error || "حدث خطأ، حاول مرة أخرى");
   return data;
 }
+/* Only https Google Maps links ever render as a pickup-location button. */
+const safeMapsUrl = u => /^https:\/\/(maps\.app\.goo\.gl|goo\.gl|maps\.google\.com|(www\.)?google\.[a-z.]+\/maps)/i.test(String(u || "")) ? String(u) : "";
+const pickupMapBtnHTML = u => safeMapsUrl(u)
+  ? `<a class="btn ghost" href="${esc(safeMapsUrl(u))}" target="_blank" rel="noopener">📍 موقع الاستلام على خرائط جوجل</a>` : "";
 function storeUrl(slug) { return location.origin + location.pathname + "#/s/" + slug; }
 function renderTopbar() {
   const owner = hasStore();
@@ -182,6 +186,7 @@ function storeHeadHTML(store, compact) {
         ${store.deliveryEnabled !== false ? `<span class="chip">🚚 التوصيل متاح${store.deliveryFee ? " · الرسوم " + omr(store.deliveryFee) : ""}</span>` : ""}
         ${store.deliveryEnabled !== false && store.deliveryNote ? `<span class="chip">${esc(store.deliveryNote)}</span>` : ""}
         ${store.pickupEnabled !== false ? `<span class="chip">🏠 الاستلام من المنزل متاح</span>` : ""}
+        ${store.pickupEnabled !== false && store.pickupMapPublic && safeMapsUrl(store.pickupMapUrl) ? `<a class="chip" href="${esc(safeMapsUrl(store.pickupMapUrl))}" target="_blank" rel="noopener" style="text-decoration:none">📍 موقع الاستلام على خرائط جوجل</a>` : ""}
       </div>
     </section>`;
 }
@@ -362,7 +367,10 @@ async function viewStore(slug) {
           ${canPickup ? `<button type="button" data-f="pickup" class="${fulfil === "pickup" ? "on" : ""}">🏠 الاستلام من المنزل</button>` : ""}
         </div></div>
         <div class="field" id="addr-field"><label>عنوان التوصيل *</label><input name="address" placeholder="الولاية، الحي، أقرب علامة"></div>
-        <p class="hint" id="pickup-note" style="color:var(--muted);margin:0;display:none">🏠 الاستلام من المنزل بلا رسوم${store.pickupNote ? " — " + esc(store.pickupNote) : ""}. العنوان الدقيق تشاركه البائعة معك على واتساب بعد تأكيد الطلب.</p>
+        <div id="pickup-box" style="display:none">
+          <p class="hint" id="pickup-note" style="color:var(--muted);margin:0">🏠 الاستلام من المنزل بلا رسوم${store.pickupNote ? " — " + esc(store.pickupNote) : ""}.${store.pickupMapAvailable ? "" : " العنوان الدقيق تشاركه البائعة معك على واتساب بعد تأكيد الطلب."}</p>
+          <div id="pickup-map-slot" style="margin-top:8px">${store.pickupMapPublic ? pickupMapBtnHTML(store.pickupMapUrl) : ""}</div>
+        </div>
         <div class="field"><label>ملاحظة (اختياري)</label><textarea name="note" rows="2" placeholder="وقت مناسب، بدون سكر، إهداء…"></textarea></div>
         <div class="card" style="padding:12px 16px" id="co-total"></div>
         <button class="btn wa" type="submit" id="co-submit">📲 إرسال الطلب عبر واتساب</button>
@@ -375,7 +383,14 @@ async function viewStore(slug) {
       const vat = store.vatEnabled ? (sub + del) * 0.05 : 0;
       totalBox.innerHTML = `المجموع الفرعي: <b>${omr(sub)}</b>${fulfil === "delivery" ? `<br>رسوم التوصيل: <b>${omr(del)}</b>` : `<br>الاستلام من المنزل: <b>بلا رسوم</b>`}${vat ? `<br>ضريبة القيمة المضافة ٥٪: <b>${omr(vat)}</b>` : ""}<br>الإجمالي: <b style="color:var(--rose-d);font-size:19px">${omr(sub + del + vat)}</b>`;
       document.getElementById("addr-field").style.display = fulfil === "delivery" ? "" : "none";
-      document.getElementById("pickup-note").style.display = fulfil === "pickup" ? "" : "none";
+      document.getElementById("pickup-box").style.display = fulfil === "pickup" ? "" : "none";
+      if (fulfil === "pickup" && store.pickupMapAvailable && !safeMapsUrl(store.pickupMapUrl)) {
+        api("/api/pickup-map/" + slug).then(r => {
+          store.pickupMapUrl = r.url || "";
+          const slot = document.getElementById("pickup-map-slot");
+          if (slot) slot.innerHTML = pickupMapBtnHTML(store.pickupMapUrl);
+        }).catch(() => {});
+      }
     };
     drawTotal();
     document.querySelectorAll("#fulfil-seg button").forEach(b => b.onclick = () => {
@@ -414,6 +429,7 @@ function orderSuccess(store, res) {
     <div class="wa-preview">${esc(res.waText)}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
       ${res.waUrl ? `<a class="btn wa" href="${res.waUrl}" target="_blank" rel="noopener">📲 إرسال عبر واتساب</a>` : ""}
+      ${o.fulfil === "pickup" ? pickupMapBtnHTML(o.pickupMapUrl) : ""}
       <button class="btn ghost" id="copy-order">نسخ نص الطلب</button>
       <button class="btn dark" id="show-invoice">🧾 الفاتورة</button>
     </div>
@@ -485,7 +501,7 @@ function invoiceHTML(store, o) {
       <div style="text-align:left;color:var(--muted)">${esc(date)}<br>${o.paid ? "✅ مدفوعة" : "غير مدفوعة بعد"}</div>
     </div>
     <p style="margin:0 0 10px">الزبونة: <b>${esc(o.name)}</b> · ${esc(o.phone)}<br>
-    ${o.fulfil === "delivery" ? "🚚 توصيل إلى: " + esc(o.address) : "🏠 الاستلام من المنزل"}
+    ${o.fulfil === "delivery" ? "🚚 توصيل إلى: " + esc(o.address) : "🏠 الاستلام من المنزل" + (safeMapsUrl(o.pickupMapUrl) ? `<br>📍 موقع الاستلام: <a href="${esc(safeMapsUrl(o.pickupMapUrl))}" target="_blank" rel="noopener">خرائط جوجل</a>` : "")}
     ${o.note ? "<br>ملاحظة: " + esc(o.note) : ""}</p>
     <table><thead><tr><th>المنتج</th><th>السعر</th><th>الكمية</th><th>المجموع</th></tr></thead>
     <tbody>
@@ -507,6 +523,7 @@ function showInvoice(store, o) {
   document.getElementById("share-invoice").onclick = async () => {
     const text = `فاتورة ${o.no} من ${store.name}\n` +
       o.items.map(i => `• ${i.name} × ${i.qty} = ${omr(i.line)}`).join("\n") +
+      (o.fulfil === "pickup" && safeMapsUrl(o.pickupMapUrl) ? `\n📍 موقع الاستلام على خرائط جوجل: ${safeMapsUrl(o.pickupMapUrl)}` : "") +
       `\nالإجمالي: ${omr(o.total)}${o.paid ? " (مدفوعة)" : ""}`;
     if (navigator.share) { try { await navigator.share({ title: "فاتورة " + o.no, text }); } catch {} }
     else { try { await navigator.clipboard.writeText(text); toast("نُسخ نص الفاتورة"); } catch { toast("تعذّرت المشاركة", true); } }
@@ -565,6 +582,11 @@ function viewRegister() {
           <div class="field"><label>ملاحظة التوصيل / المناطق</label><input name="deliveryNote" placeholder="التوصيل داخل الولاية خلال يومين"></div>
         </div>
         <div class="field"><label>ملاحظة الاستلام من المنزل</label><input name="pickupNote" placeholder="المنطقة العامة ومواعيد الاستلام — العنوان الدقيق على واتساب بعد الطلب"></div>
+        <div class="field"><label>📍 رابط موقع الاستلام على خرائط جوجل (اختياري)</label>
+          <input name="pickupMapUrl" dir="ltr" style="text-align:left" placeholder="https://maps.app.goo.gl/…">
+          <div class="hint">من خرائط جوجل: حدّدي موقع الاستلام ثم «مشاركة» والصقي الرابط هنا، أو اكتبي الإحداثيات أو اسم المكان. يظهر لزبونة اختارت الاستلام من المنزل عند الطلب، فينتقل بها لخرائط جوجل. تنبيه: الرابط يكشف موقع الاستلام لمن يصلها، فلا تضيفيه إلا إن رغبت.</div>
+          <label class="switch"><input type="checkbox" name="pickupMapPublic"> إظهار الرابط في صفحة المتجر لكل الزائرات</label>
+          <div class="hint">بدون تفعيل هذا الخيار لا يظهر الرابط في صفحة متجرك، بل عند إتمام الطلب فقط لمن اختارت الاستلام.</div></div>
         <div class="field"><label>وصف قصير للمتجر</label><input name="tagline" placeholder="حلويات منزلية تُصنع عند الطلب"></div>
         <div class="field"><label>البريد الإلكتروني *</label><input name="email" type="email" required autocomplete="email"></div>
         <div class="field"><label>كلمة المرور *</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
@@ -582,6 +604,7 @@ function viewRegister() {
         wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"), tagline: fd.get("tagline"),
         deliveryEnabled: !!fd.get("deliveryEnabled"), pickupEnabled: !!fd.get("pickupEnabled"),
         deliveryNote: fd.get("deliveryNote"), pickupNote: fd.get("pickupNote"),
+        pickupMapUrl: fd.get("pickupMapUrl"), pickupMapPublic: !!fd.get("pickupMapPublic"),
         email: fd.get("email"), password: fd.get("password"), category: fd.get("category"),
       }});
       setSession(res.token, res.store && res.store.slug);
@@ -820,6 +843,12 @@ async function viewDashboard(tab = "overview") {
           <div class="field"><label>ملاحظة التوصيل / المناطق</label><input name="deliveryNote" value="${esc(store.deliveryNote || "")}" placeholder="توصيل خلال يومين داخل الولاية"></div>
         </div>
         <div class="field"><label>ملاحظة الاستلام من المنزل</label><input name="pickupNote" value="${esc(store.pickupNote || "")}" placeholder="المنطقة العامة ومواعيد الاستلام — العنوان الدقيق على واتساب بعد الطلب"></div>
+        <div class="field"><label>📍 رابط موقع الاستلام على خرائط جوجل (اختياري)</label>
+          <input name="pickupMapUrl" dir="ltr" style="text-align:left" value="${esc(store.pickupMapUrl || "")}" placeholder="https://maps.app.goo.gl/…">
+          <div class="hint">من خرائط جوجل: حدّدي موقع الاستلام ثم «مشاركة» والصقي الرابط هنا، أو اكتبي الإحداثيات أو اسم المكان. يظهر لزبونة اختارت الاستلام من المنزل عند الطلب، فينتقل بها لخرائط جوجل. تنبيه: الرابط يكشف موقع الاستلام لمن يصلها، فلا تضيفيه إلا إن رغبت. اتركيه فارغًا لحذفه.</div>
+          ${safeMapsUrl(store.pickupMapUrl) ? `<div style="margin:6px 0">${pickupMapBtnHTML(store.pickupMapUrl)}</div>` : ""}
+          <label class="switch"><input type="checkbox" name="pickupMapPublic" ${store.pickupMapPublic ? "checked" : ""}> إظهار الرابط في صفحة المتجر لكل الزائرات</label>
+          <div class="hint">بدون تفعيل هذا الخيار لا يظهر الرابط في صفحة متجرك، بل عند إتمام الطلب فقط لمن اختارت الاستلام.</div></div>
         <label class="switch"><input type="checkbox" name="vatEnabled" ${store.vatEnabled ? "checked" : ""}> إضافة ضريبة القيمة المضافة ٥٪ (للمسجلين فقط)</label>
         <button class="btn primary" type="submit">حفظ الإعدادات</button>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1015,6 +1044,7 @@ async function viewDashboard(tab = "overview") {
           deliveryNote: fd.get("deliveryNote"), vatEnabled: !!fd.get("vatEnabled"),
           deliveryEnabled: !!fd.get("deliveryEnabled"), pickupEnabled: !!fd.get("pickupEnabled"),
           pickupNote: fd.get("pickupNote"),
+          pickupMapUrl: fd.get("pickupMapUrl"), pickupMapPublic: !!fd.get("pickupMapPublic"),
           ...(logoData !== undefined ? { logo: logoData } : {}),
           ...(avatarData !== undefined ? { profilePhoto: avatarData } : {}),
           category: fd.get("category"), cover: coverData,

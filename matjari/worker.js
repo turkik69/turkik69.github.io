@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.10";
+const VERSION = "matjari-v1.0.11";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -214,13 +214,56 @@ async function authSeller(env, req) {
   const seller = await getJSON(env, "seller:" + sess.email);
   return seller ? { ...seller, token } : null;
 }
-function publicStore(s) {
+function publicStore(s, ownerView = false) {
   const { owner, rating, verifiedOverride, plan, notices, removedListings, ...rest } = s;
   /* Existing stores predate the toggles: both methods on, fee preserved. */
   rest.deliveryEnabled = s.deliveryEnabled !== false;
   rest.pickupEnabled = s.pickupEnabled !== false;
   rest.pickupNote = s.pickupNote || "";
+  /* Pickup map link privacy: the link itself is exposed on the public
+     storefront only when the seller opted in (pickupMapPublic). Otherwise
+     buyers choosing pickup fetch it at checkout via /api/pickup-map, and
+     the owner always sees her own link in her dashboard. */
+  rest.pickupMapPublic = !!s.pickupMapPublic;
+  rest.pickupMapAvailable = !!(s.pickupMapUrl && rest.pickupEnabled);
+  if (!ownerView && !rest.pickupMapPublic) delete rest.pickupMapUrl;
+  else rest.pickupMapUrl = s.pickupMapUrl || "";
   return rest;
+}
+
+/* Pickup location link (v1.0.11): seller pastes a Google Maps link, or plain
+   coordinates / address text which becomes a Google Maps search link.
+   Only https Google Maps hosts are stored — never javascript:/data:/other
+   sites. Returns {url} ("" when cleared) or {error} with an Arabic message. */
+const MAPS_LINK_ERROR = "رابط موقع الاستلام غير صحيح: الصقي رابطًا من خرائط جوجل (زر المشاركة في الخرائط)، أو اكتبي الإحداثيات أو اسم المكان";
+function normalizePickupMapUrl(input) {
+  const raw = String(input ?? "").trim().slice(0, 600);
+  if (!raw) return { url: "" };
+  if (/^(javascript|data|vbscript|file):/i.test(raw)) return { error: MAPS_LINK_ERROR };
+  const coord = raw.match(/^(-?\d{1,2}(?:\.\d+)?)\s*[,،]\s*(-?\d{1,3}(?:\.\d+)?)$/);
+  if (coord) {
+    const lat = parseFloat(coord[1]), lng = parseFloat(coord[2]);
+    if (Math.abs(lat) <= 90 && Math.abs(lng) <= 180)
+      return { url: "https://www.google.com/maps/search/?api=1&query=" + lat + "," + lng };
+    return { error: MAPS_LINK_ERROR };
+  }
+  const looksLikeUrl = /^https?:\/\//i.test(raw) || /^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(raw);
+  if (!looksLikeUrl) {
+    /* Plain place name / address text -> Google Maps search link. */
+    if (raw.length < 3) return { error: MAPS_LINK_ERROR };
+    return { url: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(raw) };
+  }
+  let u;
+  try { u = new URL(/^https?:\/\//i.test(raw) ? raw : "https://" + raw); }
+  catch { return { error: MAPS_LINK_ERROR }; }
+  const host = u.hostname.toLowerCase();
+  const isMapsHost =
+    host === "maps.app.goo.gl" || host === "goo.gl" ||
+    host === "maps.google.com" ||
+    (/^(www\.)?google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(host) && u.pathname.startsWith("/maps"));
+  if (!isMapsHost) return { error: MAPS_LINK_ERROR };
+  u.protocol = "https:";
+  return { url: u.toString() };
 }
 function fulfilOptions(store) {
   return { delivery: store.deliveryEnabled !== false,
@@ -456,10 +499,10 @@ async function checkPlanNotices(env, store) {
   } catch (e) { console.error("plan notices failed"); }
 }
 
-async function publicStoreFull(env, store) {
+async function publicStoreFull(env, store, ownerView = false) {
   const orders = (await getJSON(env, "orders:" + store.slug)) || [];
   const trust = computeTrust(store, orders);
-  const pub = publicStore(store);
+  const pub = publicStore(store, ownerView);
   const ps = planState(store);
   pub.products = visibleProducts(store, ps)
     .map(p => ({ ...p, rating: trust.rating.items[p.id] || { avg: 0, count: 0 } }));
@@ -504,6 +547,15 @@ async function handle(env, req) {
     if (!store) return err("المتجر غير موجود", 404);
     if (ensurePlan(store)) await saveStore(env, store);
     return json({ ok: true, store: await publicStoreFull(env, store) });
+  }
+  /* Pickup map link for a buyer who chose home pickup at checkout.
+     Not part of the storefront payload unless the seller made it public. */
+  m = path.match(/^\/api\/pickup-map\/([a-z0-9-]+)$/);
+  if (m && req.method === "GET") {
+    const store = await loadStore(env, m[1]);
+    if (!store) return err("المتجر غير موجود", 404);
+    const url = store.pickupEnabled !== false ? (store.pickupMapUrl || "") : "";
+    return json({ ok: true, url });
   }
   // ---- item ratings: tied to a real order + the customer's phone ----
   m = path.match(/^\/api\/rate-lookup\/([a-z0-9-]+)$/);
@@ -588,6 +640,7 @@ async function handle(env, req) {
       id: uid("ord_"), no: "M-" + String(orders.length + 1).padStart(4, "0"),
       slug: store.slug, storeName: store.name, at: new Date().toISOString(),
       name, phone, fulfil, address, note, items, subtotal, delivery, vat, total,
+      pickupMapUrl: fulfil === "pickup" ? (store.pickupMapUrl || "") : "",
       status: "new", paid: false, demo: !!store.demo,
     };
     orders.unshift(order);
@@ -598,6 +651,7 @@ async function handle(env, req) {
       "الاسم: " + name,
       "الهاتف: " + phone,
       fulfil === "delivery" ? "طريقة الاستلام: التوصيل إلى: " + address : "طريقة الاستلام: الاستلام من المنزل" + (store.pickupNote ? " — " + store.pickupNote : ""),
+      ...(fulfil === "pickup" && store.pickupMapUrl ? ["📍 موقع الاستلام على خرائط جوجل: " + store.pickupMapUrl] : []),
       "—",
       ...items.map(i => "• " + i.name + " × " + i.qty + " = " + i.line.toFixed(3) + " ر.ع"),
       "—",
@@ -659,6 +713,8 @@ async function handle(env, req) {
     const pickupEnabled = body.pickupEnabled !== false;
     if (!deliveryEnabled && !pickupEnabled)
       return err("فعّلي خدمة واحدة على الأقل: التوصيل أو الاستلام من المنزل");
+    const pickupMap = normalizePickupMapUrl(body.pickupMapUrl);
+    if (pickupMap.error) return err(pickupMap.error);
     if (await getJSON(env, "seller:" + email)) return err("هذا البريد مسجل من قبل، سجّل دخولك");
     if (await getJSON(env, "store:" + slug)) return err("رابط المتجر مستخدم، جرّب رابطًا آخر");
     const salt = uid("s");
@@ -667,7 +723,8 @@ async function handle(env, req) {
       slug, name: storeName, owner: email, whatsapp: whatsapp.startsWith("968") ? whatsapp : "968" + whatsapp.replace(/^0+/, ""),
       wilayat: clean(body.wilayat, 60), deliveryNote: clean(body.deliveryNote, 200),
       deliveryFee: money(body.deliveryFee), deliveryEnabled, pickupEnabled,
-      pickupNote: clean(body.pickupNote, 200), vatEnabled: !!body.vatEnabled,
+      pickupNote: clean(body.pickupNote, 200), pickupMapUrl: pickupMap.url,
+      pickupMapPublic: !!body.pickupMapPublic, vatEnabled: !!body.vatEnabled,
       logo: validImage(body.logo) ? (body.logo || "") : "", tagline: clean(body.tagline, 140),
       profilePhoto: validImage(body.profilePhoto) ? (body.profilePhoto || "") : "",
       rating: { sum: 0, count: 0, items: {} },
@@ -680,7 +737,7 @@ async function handle(env, req) {
     await saveStore(env, store);
     const token = uid("tok_") + Math.random().toString(36).slice(2);
     await putJSON(env, "session:" + await sha256hex(token), { email }, 60 * 60 * 24 * 90);
-    return json({ ok: true, token, store: publicStore(store) });
+    return json({ ok: true, token, store: publicStore(store, true) });
   }
   // ---- login ----
   if (path === "/api/login" && req.method === "POST") {
@@ -691,7 +748,7 @@ async function handle(env, req) {
     const token = uid("tok_") + Math.random().toString(36).slice(2);
     await putJSON(env, "session:" + await sha256hex(token), { email }, 60 * 60 * 24 * 90);
     const store = await loadStore(env, seller.slug);
-    return json({ ok: true, token, store: store ? publicStore(store) : null });
+    return json({ ok: true, token, store: store ? publicStore(store, true) : null });
   }
 
   // ---- authenticated seller ----
@@ -765,7 +822,7 @@ async function handle(env, req) {
       .slice(0, ps.featuredAllowance).map(p => p.id));
     const rs = ratingSummary(store);
     return json({ ok: true, email: seller.email, isAdmin,
-      store: await publicStoreFull(env, store), orders,
+      store: await publicStoreFull(env, store, true), orders,
       allProducts: (store.products || []).map(p => ({ ...p,
         rating: rs.items[p.id] || { avg: 0, count: 0 },
         featuredEffective: featuredIds.has(p.id),
@@ -1142,13 +1199,19 @@ async function handle(env, req) {
       store.pickupEnabled = nextPickup;
     }
     if (body.pickupNote !== undefined) store.pickupNote = clean(body.pickupNote, 200);
+    if (body.pickupMapUrl !== undefined) {
+      const pickupMap = normalizePickupMapUrl(body.pickupMapUrl);
+      if (pickupMap.error) return err(pickupMap.error);
+      store.pickupMapUrl = pickupMap.url;
+    }
+    if (body.pickupMapPublic !== undefined) store.pickupMapPublic = !!body.pickupMapPublic;
     if (body.vatEnabled !== undefined) store.vatEnabled = !!body.vatEnabled;
     if (body.logo !== undefined) { if (!validImage(body.logo)) return err("الصورة كبيرة، جرّب صورة أصغر"); store.logo = body.logo || ""; }
     if (body.profilePhoto !== undefined) { if (!validImage(body.profilePhoto)) return err("الصورة الشخصية كبيرة، جرّبي صورة أصغر"); store.profilePhoto = body.profilePhoto || ""; }
     if (body.category !== undefined) store.category = validCategory(body.category);
     if (body.cover !== undefined) { if (!validCover(body.cover)) return err("صورة الغلاف كبيرة، جرّبي صورة أصغر"); store.cover = body.cover || ""; }
     await saveStore(env, store);
-    return json({ ok: true, store: publicStore(store) });
+    return json({ ok: true, store: publicStore(store, true) });
   }
   if (path === "/api/products" && req.method === "POST") {
     const name = clean(body.name, 100), price = money(body.price);

@@ -1,5 +1,5 @@
-const CACHE = "matjari-v1.0.10";
-const SHELL = ["./", "index.html", "app.css?v=1.0.10", "app.js?v=1.0.10", "bg-remove.js?v=1.0.10", "manifest.webmanifest", "icon.svg"];
+const CACHE = "matjari-v1.0.11";
+const SHELL = ["./", "index.html", "app.css?v=1.0.11", "app.js?v=1.0.11", "bg-remove.js?v=1.0.11", "manifest.webmanifest", "icon.svg"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
@@ -20,7 +20,7 @@ self.addEventListener("fetch", e => {
   );
 });
 
-/* Push notifications (v1.0.10): orders, admin messages, subscription
+/* Push notifications (v1.0.11): orders, admin messages, subscription
    decisions for sellers; seller messages, subscription requests and
    store reports for إدارة المتجر. Tap opens the relevant screen. */
 self.addEventListener("push", e => {
