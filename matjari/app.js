@@ -685,7 +685,7 @@ async function viewDashboard(tab = "overview") {
         ${p.tier === "gold" ? `<span class="badge-chip membership gold">👑 عضوية ذهبية</span>`
           : p.tier === "silver" ? `<span class="badge-chip membership silver">🥈 عضوية فضية</span>` : ""}
       </div>
-      ${pending ? `<div class="plan-banner">⏳ طلبك لباقة ${esc(planLabel(pending.package))} (${omr(pending.amount)}) بانتظار موافقة مسؤولة النظام منذ ${fmtDate(pending.createdAt)}. سيُفعَّل اشتراكك فور تأكيد وصول التحويل.</div>` : ""}
+      ${pending ? `<div class="plan-banner">⏳ طلبك لباقة ${esc(planLabel(pending.package))} (${omr(pending.amount)}) بانتظار موافقة إدارة المتجر منذ ${fmtDate(pending.createdAt)}. سيُفعَّل اشتراكك فور تأكيد وصول التحويل.</div>` : ""}
       <div class="plans-grid">${PLAN_DEFS.map(def => `
         <div class="card plan-card ${p.tier === def.id && p.state !== "expired" ? "current" : ""} ${def.id === "gold" ? "gold" : ""}">
           <div class="plan-icon">${def.icon}</div><h3>${def.label}</h3>
@@ -699,7 +699,7 @@ async function viewDashboard(tab = "overview") {
       ${!p.trialUsed ? `<div class="card plan-trial">
         <div><b>🎁 أسبوع تجريبي فضي بريال واحد</b><div class="hint">مرة واحدة لكل متجر: ٢٥ منتجًا ومنتجان مميزان لمدة ٧ أيام، بنفس خطوات التحويل والموافقة.</div></div>
         <button class="btn dark" data-plan="trial" ${pending ? "disabled" : ""}>جرّبي أسبوعًا بريال</button></div>` : ""}
-      <p class="hint" style="color:var(--muted)">الدفع بتحويل بنكي لمسؤولة النظام، وتُفعَّل العضوية بعد تأكيد وصول التحويل. شارة «حساب موثّق» تُكتسب بنشاط متجرك فقط ولا تُشترى، وشارة العضوية منفصلة عنها. عند انتهاء الاشتراك توجد فترة سماح ٣ أيام، ثم ترجع الباقة للمجانية وتُخفى المنتجات الزائدة دون حذفها.</p>
+      <p class="hint" style="color:var(--muted)">الدفع بتحويل بنكي لإدارة المتجر، وتُفعَّل العضوية بعد تأكيد وصول التحويل. شارة «حساب موثّق» تُكتسب بنشاط متجرك فقط ولا تُشترى، وشارة العضوية منفصلة عنها. عند انتهاء الاشتراك توجد فترة سماح ٣ أيام، ثم ترجع الباقة للمجانية وتُخفى المنتجات الزائدة دون حذفها.</p>
       ${(me.subscriptions || []).length ? `<h3 style="color:var(--plum)">طلبات اشتراكك</h3>
         ${me.subscriptions.map(r => `<div class="order"><div class="head">
           <span class="no">${esc(planLabel(r.package))} — ${omr(r.amount)}</span>
@@ -709,7 +709,7 @@ async function viewDashboard(tab = "overview") {
           ${r.status === "rejected" ? `<div class="hint" style="color:var(--bad)">سبب الرفض: ${esc(r.rejectReason || "")}</div>` : ""}
         </div>`).join("")}` : ""}`;
   } else if (tab === "messages") {
-    body = `<h2 class="section-title" style="margin-top:0">✉️ مراسلة إدارة متجري</h2>
+    body = `<h2 class="section-title" style="margin-top:0">✉️ مراسلة إدارة المتجر</h2>
       <p class="hint" style="color:var(--muted)">اسألي الإدارة عن اشتراكك أو تأكيد تحويلك أو حسابك، وسيصلك الرد هنا داخل التطبيق.</p>
       <div id="thread-box" class="loading">جارٍ تحميل المحادثة…</div>
       <form class="form card" id="msg-form" style="margin-top:14px">
@@ -718,7 +718,7 @@ async function viewDashboard(tab = "overview") {
         <button class="btn primary" type="submit" id="msg-send">إرسال للإدارة</button>
       </form>`;
   } else if (tab === "admin" && me.isAdmin) {
-    body = `<h2 class="section-title" style="margin-top:0">🛡️ طلبات الاشتراك — مسؤولة النظام</h2>
+    body = `<h2 class="section-title" style="margin-top:0">🛡️ طلبات الاشتراك — إدارة المتجر</h2>
       <div id="admin-box" class="loading">جارٍ تحميل الطلبات…</div>`;
   } else if (tab === "settings") {
     body = `<h2 class="section-title" style="margin-top:0">إعدادات المتجر</h2>
@@ -957,7 +957,7 @@ async function subscriptionRequestModal(pkg) {
   if (!box) return;
   box.outerHTML = `
     <ol class="sub-steps">
-      <li>حوّلي <b>${omr(def.price)}</b> إلى مسؤولة النظام حسب البيانات التالية:</li>
+      <li>حوّلي <b>${omr(def.price)}</b> إلى إدارة المتجر حسب البيانات التالية:</li>
     </ol>
     <div class="wa-preview" style="white-space:pre-wrap">${esc(instructions)}</div>
     <ol class="sub-steps" start="2">
@@ -968,7 +968,7 @@ async function subscriptionRequestModal(pkg) {
       <div class="field"><label>ملاحظة التحويل / المرجع *</label>
         <textarea name="note" rows="2" required placeholder="مثال: حوّلت من حسابي باسمي، مرجع التحويل …"></textarea></div>
       <div class="field"><label>صورة الإيصال (اختياري)</label><input type="file" id="receipt-file" accept="image/*">
-        <div class="hint">تُضغط تلقائيًا، ولا يراها إلا أنت ومسؤولة النظام.</div></div>
+        <div class="hint">تُضغط تلقائيًا، ولا يراها إلا أنت وإدارة المتجر.</div></div>
       <div id="receipt-prev"></div>
       <button class="btn primary" type="submit" id="sub-submit">تقديم طلب الاشتراك</button>
     </form>`;
@@ -989,7 +989,7 @@ async function subscriptionRequestModal(pkg) {
       await api("/api/subscription/request", { method: "POST", body: {
         package: pkg, note: new FormData(e.target).get("note"), receipt: receiptData } });
       closeModal();
-      toast("وصل طلبك لمسؤولة النظام، يُفعَّل بعد تأكيد التحويل 🌸");
+      toast("وصل طلبك لإدارة المتجر، يُفعَّل بعد تأكيد التحويل 🌸");
       viewDashboard("plans");
     } catch (err) {
       toast(err.message, true);
@@ -1003,7 +1003,7 @@ function threadHTML(messages, mineFrom) {
     return `<div class="empty"><div class="eic">✉️</div><p>لا رسائل بعد. اكتبي استفسارك للإدارة تحت.</p></div>`;
   return `<div class="thread">${messages.map(x => `
     <div class="bubble ${x.from === mineFrom ? "mine" : "theirs"}">
-      <div class="bubble-who">${x.from === "admin" ? "🛡️ إدارة متجري" : "أنت"}</div>
+      <div class="bubble-who">${x.from === "admin" ? "🛡️ إدارة المتجر" : "أنت"}</div>
       <div>${esc(x.text)}</div><div class="bubble-at">${msgTime(x.at)}</div>
     </div>`).join("")}</div>`;
 }
@@ -1083,8 +1083,8 @@ async function loadAdminBox() {
     </div>
     ${decided.length ? `<h3 style="color:var(--plum)">طلبات محسومة</h3>${decided.map(reqHTML).join("")}` : ""}
     <div class="card" style="margin-top:16px">
-      <h3 style="margin:0 0 8px;color:var(--plum)">منح صلاحية مسؤولة أخرى</h3>
-      <p class="hint" style="color:var(--muted);margin:0 0 10px">تسجّل أولًا حسابًا عاديًا في متجري، ثم اكتبي بريدها هنا لتصبح مسؤولة نظام مثلِك.</p>
+      <h3 style="margin:0 0 8px;color:var(--plum)">منح صلاحية إدارة أخرى</h3>
+      <p class="hint" style="color:var(--muted);margin:0 0 10px">تسجّل أولًا حسابًا عاديًا في متجري، ثم اكتبي بريدها هنا لتصبح من إدارة المتجر مثلِك.</p>
       <form class="form" id="promote-form"><div class="field"><input name="email" type="email" required placeholder="بريد حسابها في متجري"></div>
       <button class="btn ghost" type="submit">منح الصلاحية</button></form>
     </div>
@@ -1127,7 +1127,7 @@ async function loadAdminBox() {
     e.preventDefault();
     try { const r = await api("/api/admin/promote", { method: "POST",
       body: { email: new FormData(e.target).get("email") } });
-      toast("صارت مسؤولة نظام: " + r.promoted); }
+      toast("صارت من إدارة المتجر: " + r.promoted); }
     catch (err) { toast(err.message, true); }
   };
   document.getElementById("csv-btn").onclick = async () => {

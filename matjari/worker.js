@@ -425,7 +425,9 @@ async function handle(env, req) {
     const orders = (await getJSON(env, "orders:" + seller.slug)) || [];
     const record = (await getJSON(env, "ratings:" + seller.slug)) || { list: [], byOrder: {} };
     const ps = planState(store);
-    const subscriptions = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
+    /* Admin identity is never exposed to members: strip who decided. */
+    const subscriptions = (await listSubRequests(env)).filter(r => r.slug === seller.slug)
+      .map(({ decidedBy, email, ...r }) => r);
     const myThread = (await getJSON(env, "msgs:" + seller.slug)) || { list: [] };
     let adminUnread = 0;
     if (isAdmin) {
@@ -482,7 +484,8 @@ async function handle(env, req) {
     await putJSON(env, "subreq:" + request.id, request);
     await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
       package: pkg, amount: def.price, requestId: request.id });
-    return json({ ok: true, request });
+    const { decidedBy, email, ...safeRequest } = request;
+    return json({ ok: true, request: safeRequest });
   }
 
   /* ---- seller <-> platform admin messaging (inquiries) ---- */
