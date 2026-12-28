@@ -43,7 +43,7 @@ function renderTopbar() {
 function footer() {
   return `<div class="footer">متجري — صفحة متجر عربية للأسر المنتجة في عُمان 🇴🇲<br>
   للدعم: <a href="mailto:support@byyassmin.com">support@byyassmin.com</a> · النسخة ${VERSION}<br>
-  <a href="privacy.html">سياسة الخصوصية</a> · <a href="terms.html">شروط الاستخدام</a></div>`;
+  <a href="privacy.html">سياسة الخصوصية</a> · <a href="terms.html">شروط الاستخدام</a> · <a href="support.html">الدعم</a></div>`;
 }
 function openModal(html) {
   modalRoot.innerHTML = `<div class="modal-bg" id="modal-bg"><div class="modal" role="dialog" aria-modal="true">

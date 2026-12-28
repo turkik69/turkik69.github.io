@@ -87,7 +87,7 @@ async function handle(env, req) {
   }
   if (path === "/health") return json({ ok: true, version: VERSION, kv: !!env.MATJARI });
   let body = {};
-  if (["POST", "PUT", "PATCH"].includes(req.method)) {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
     try { body = await req.json(); } catch { return err("طلب غير صالح"); }
   }
 
