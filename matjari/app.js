@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.11";
+const VERSION = "1.0.12";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -186,7 +186,7 @@ function storeHeadHTML(store, compact) {
         ${store.deliveryEnabled !== false ? `<span class="chip">🚚 التوصيل متاح${store.deliveryFee ? " · الرسوم " + omr(store.deliveryFee) : ""}</span>` : ""}
         ${store.deliveryEnabled !== false && store.deliveryNote ? `<span class="chip">${esc(store.deliveryNote)}</span>` : ""}
         ${store.pickupEnabled !== false ? `<span class="chip">🏠 الاستلام من المنزل متاح</span>` : ""}
-        ${store.pickupEnabled !== false && store.pickupMapPublic && safeMapsUrl(store.pickupMapUrl) ? `<a class="chip" href="${esc(safeMapsUrl(store.pickupMapUrl))}" target="_blank" rel="noopener" style="text-decoration:none">📍 موقع الاستلام على خرائط جوجل</a>` : ""}
+        ${store.pickupEnabled !== false && store.pickupMapPublic && safeMapsUrl(store.pickupMapUrl) ? `<a class="chip" href="${esc(safeMapsUrl(store.pickupMapUrl))}" target="_blank" rel="noopener" style="text-decoration:none;color:inherit">📍 موقع الاستلام على خرائط جوجل</a>` : ""}
       </div>
     </section>`;
 }

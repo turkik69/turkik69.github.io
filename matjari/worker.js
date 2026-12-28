@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.11";
+const VERSION = "matjari-v1.0.12";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -231,7 +231,7 @@ function publicStore(s, ownerView = false) {
   return rest;
 }
 
-/* Pickup location link (v1.0.11): seller pastes a Google Maps link, or plain
+/* Pickup location link (v1.0.12): seller pastes a Google Maps link, or plain
    coordinates / address text which becomes a Google Maps search link.
    Only https Google Maps hosts are stored — never javascript:/data:/other
    sites. Returns {url} ("" when cleared) or {error} with an Arabic message. */
