@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.7";
+const VERSION = "1.0.8";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -324,7 +324,7 @@ async function viewStore(slug) {
       ? `<div class="grid">${store.products.map(p => productCard(p, cart)).join("")}</div>`
       : `<div class="empty"><div class="eic">🧺</div><p>لا منتجات بعد في هذا المتجر.</p></div>`}
     ${footer()}
-    <p style="text-align:center"><a href="mailto:support@byyassmin.com?subject=${encodeURIComponent("الإبلاغ عن متجر: " + store.slug)}" style="color:var(--muted);font-size:14px">الإبلاغ عن هذا المتجر</a></p>
+    <p style="text-align:center"><button type="button" id="report-btn" style="background:none;border:none;color:var(--muted);font-size:14px;cursor:pointer;font-family:inherit;text-decoration:underline">الإبلاغ عن هذا المتجر</button></p>
     ${cartCount() ? `<div class="cartbar"><div class="in">
         <span>🧺 ${cartCount()} منتج</span><span class="tot">${omr(cartTotal())}</span>
         <button class="btn primary" id="checkout-btn">إتمام الطلب ←</button>
@@ -340,6 +340,8 @@ async function viewStore(slug) {
     if (cb) cb.onclick = checkout;
     const rb = document.getElementById("rate-order-btn");
     if (rb) rb.onclick = () => rateLookupModal(store);
+    const repBtn = document.getElementById("report-btn");
+    if (repBtn) repBtn.onclick = () => reportStoreModal(store);
   }
   function checkout() {
     const items = cartItems();
@@ -758,6 +760,7 @@ async function viewDashboard(tab = "overview") {
       <div id="admin-box" class="loading">جارٍ تحميل الطلبات…</div>`;
   } else if (tab === "settings") {
     body = `<h2 class="section-title" style="margin-top:0">إعدادات المتجر</h2>
+      ${pushCardHTML(me)}
       <form class="form card" id="settings-form" style="padding:22px">
         <div class="field"><label>اسم المتجر</label><input name="name" value="${esc(store.name)}" required></div>
         <div class="field"><label>وصف قصير</label><input name="tagline" value="${esc(store.tagline || "")}"></div>
@@ -810,6 +813,7 @@ async function viewDashboard(tab = "overview") {
   app.innerHTML = `
     ${storeHeadHTML(store, true)}
     <p style="color:var(--muted);margin:8px 2px 0"><a href="#/s/${esc(store.slug)}">معاينة متجرك كما تراه الزبونة ←</a></p>
+    ${noticeCenterHTML(me)}
     ${(me.notices || []).map(n => `<div class="plan-banner warn" style="margin-top:10px">🛡️ ${esc(n.text)}
       <button class="btn small ghost" data-dismiss-notice="${esc(n.id)}" style="margin-inline-start:8px">فهمت</button></div>`).join("")}
     <div style="height:14px"></div>
@@ -874,6 +878,17 @@ async function viewDashboard(tab = "overview") {
   }
   if (tab === "messages") loadThread();
   if (tab === "admin" && me.isAdmin) loadAdminBox();
+  if (tab === "settings") wirePushCard(me, tab);
+  syncPushSubscription();
+  const readAll = document.getElementById("notif-read-all");
+  if (readAll) readAll.onclick = async () => {
+    try { await api("/api/notifications/read", { method: "POST", body: {} }); viewDashboard(tab); }
+    catch (e) { toast(e.message, true); }
+  };
+  app.querySelectorAll("[data-notif]").forEach(b => b.onclick = async () => {
+    try { await api("/api/notifications/read", { method: "POST", body: { id: b.dataset.notif } }); } catch {}
+    location.hash = b.dataset.notifUrl || "#/dashboard";
+  });
   hydrateCovers();
   if (tab === "settings") {
     let logoData;
@@ -932,7 +947,9 @@ async function viewDashboard(tab = "overview") {
     if (avatarRemove) avatarRemove.onclick = () => { avatarData = ""; drawAvatarPrev(""); toast("ستُزال الصورة عند الحفظ"); };
     document.getElementById("export-data").onclick = () => {
       const blob = new Blob([JSON.stringify({ store, orders, trust: me.trust || null, ratings: me.ratings || [],
-        plan: me.plan || null, subscriptions: me.subscriptions || [], messages: me.messages || [] }, null, 2)], { type: "application/json" });
+        plan: me.plan || null, subscriptions: me.subscriptions || [], messages: me.messages || [],
+        notifications: me.notifications || [],
+        notificationSettings: { pushEnabled: !!(me.push && me.push.enabled), devices: (me.push && me.push.devices) || 0 } }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = "matjari-" + store.slug + ".json"; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -1133,7 +1150,9 @@ async function loadAdminBox() {
       <button class="btn ghost" type="submit">منح الصلاحية</button></form>
     </div>
     <h3 style="color:var(--plum)">🛡️ إشراف الإعلانات — حذف إعلان مخالف</h3>
-    <p class="hint" style="color:var(--muted)">ابحثي عن متجر أو منتج، واحذفي أي إعلان مخالف بسبب واضح يصل البائعة داخل التطبيق باسم «إدارة المتجر» فقط. بلاغات الزبونات عن المتاجر تصل بريد الدعم، ومن هنا يكون الحذف.</p>
+    <p class="hint" style="color:var(--muted)">ابحثي عن متجر أو منتج، واحذفي أي إعلان مخالف بسبب واضح يصل البائعة داخل التطبيق باسم «إدارة المتجر» فقط. بلاغات الزبونات عن المتاجر تصلك هنا وداخل التطبيق فورًا، ومن هنا يكون الحذف.</p>
+    ${(moderation.reports || []).length ? `<h3 style="color:var(--plum)">🚩 بلاغات المتاجر (${moderation.reports.length})</h3>
+      <div class="card" style="margin-bottom:16px">${moderation.reports.slice(0, 30).map(r => `<div class="goal-row"><span>بلاغ عن «${esc(r.storeName)}» (${esc(r.slug)}) — ${esc(r.reason)}${r.note ? " · " + esc(r.note) : ""}</span><b>${fmtDate(r.at)}</b></div>`).join("")}</div>` : ""}
     <div class="field" style="margin-bottom:12px"><input id="mod-search" type="search" placeholder="ابحثي باسم المتجر أو المنتج أو رابط المتجر…"></div>
     <div id="mod-list"></div>
     ${(moderation.audit || []).length ? `<h3 style="color:var(--plum)">سجل حذف الإعلانات المخالفة</h3>
@@ -1296,6 +1315,134 @@ function productForm(store, p) {
   };
 }
 
+/* ---------- Push notifications (v1.0.8) ---------- */
+const isStandalone = () =>
+  window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
+const pushSupported = () =>
+  "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+function urlB64ToUint8(base64) {
+  const pad = "=".repeat((4 - base64.length % 4) % 4);
+  const raw = atob((base64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+/* Permission is requested only from the seller's tap on the enable
+   button — never on page load. On iPhone, Web Push works only from
+   the home-screen installed icon, so guidance says that plainly. */
+async function enablePush() {
+  if (!pushSupported()) throw new Error("هذا المتصفح لا يدعم إشعارات الشاشة. على آيفون: افتحي متجري من أيقونته على الشاشة الرئيسية بعد إضافتها من سفاري.");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("لم يُسمح بالإشعارات. فعّليها من إعدادات هاتفك لتطبيق متجري ثم حاولي مرة أخرى.");
+  const reg = await navigator.serviceWorker.ready;
+  const cfg = await api("/api/push/config");
+  if (!cfg.publicKey) throw new Error("الإشعارات غير مهيأة في الخادم بعد، حاولي لاحقًا.");
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true, applicationServerKey: urlB64ToUint8(cfg.publicKey) });
+  await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+}
+/* Silent re-registration when permission was already granted (device
+   rotation, reinstall): no prompt, keeps the server copy current. */
+async function syncPushSubscription() {
+  try {
+    if (!token() || !pushSupported() || Notification.permission !== "granted") return;
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+  } catch {}
+}
+function pushCardHTML(me) {
+  const p = me.push || { enabled: false, devices: 0, configured: true };
+  const who = me.isAdmin
+    ? "تصلك على شاشتك فورًا: طلبات زبونات متجرك، ورسائل البائعات، وطلبات الاشتراك الجديدة، وبلاغات المتاجر، وردود إدارة المتجر وقرارات الاشتراك وتنبيه انتهائه."
+    : "تصلك على شاشتك فورًا: طلبات زبوناتك الجديدة، وردود إدارة المتجر، وقرارات اشتراكك وتنبيه انتهائه قبل ٣ أيام.";
+  let state;
+  if (!pushSupported() && isIOS() && !isStandalone())
+    state = `<p class="hint" style="color:var(--bad);font-weight:700">📱 على آيفون تصل الإشعارات فقط من أيقونة «متجري» على الشاشة الرئيسية: افتحي الرابط في سفاري ← زر المشاركة ← «إضافة إلى الشاشة الرئيسية»، ثم افتحي متجري من الأيقونة وفعّلي الإشعارات من هنا.</p>`;
+  else if (!pushSupported())
+    state = `<p class="hint" style="color:var(--bad);font-weight:700">هذا المتصفح لا يدعم إشعارات الشاشة، وستصلك التنبيهات داخل التطبيق عند فتحه.</p>`;
+  else if (Notification.permission === "denied")
+    state = `<p class="hint" style="color:var(--bad);font-weight:700">الإشعارات محظورة لهذا التطبيق في إعدادات هاتفك. اسمحي بها من إعدادات الإشعارات ثم ارجعي هنا وفعّليها.</p>`;
+  else if (p.enabled && p.devices)
+    state = `<p class="hint" style="color:var(--ok);font-weight:700">✅ الإشعارات مفعّلة على ${p.devices} ${p.devices === 1 ? "جهاز" : "أجهزة"}.</p>`;
+  else
+    state = `<p class="hint" style="color:var(--muted)">الإشعارات غير مفعّلة بعد على هذا الجهاز.</p>`;
+  return `<div class="card" style="margin-bottom:16px" id="push-card">
+    <h3 style="margin:0 0 8px;color:var(--plum)">🔔 إشعارات الشاشة</h3>
+    <p class="hint" style="color:var(--muted);margin:0 0 8px">${who}</p>
+    ${state}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button type="button" class="btn primary small" id="push-enable">تفعيل الإشعارات على هذا الجهاز</button>
+      <button type="button" class="btn small ghost" id="push-test">إرسال إشعار تجريبي</button>
+      ${p.enabled ? `<button type="button" class="btn small danger" id="push-disable">إيقاف الإشعارات</button>` : ""}
+    </div>
+  </div>`;
+}
+function wirePushCard(me, tab) {
+  const en = document.getElementById("push-enable");
+  if (en) en.onclick = async () => {
+    en.disabled = true; en.textContent = "جارٍ التفعيل…";
+    try { await enablePush(); toast("فُعّلت الإشعارات على هذا الجهاز 🔔"); viewDashboard(tab); }
+    catch (e) { toast(e.message, true); en.disabled = false; en.textContent = "تفعيل الإشعارات على هذا الجهاز"; }
+  };
+  const te = document.getElementById("push-test");
+  if (te) te.onclick = async () => {
+    te.disabled = true;
+    try { await api("/api/push/test", { method: "POST", body: {} }); toast("أُرسل الإشعار التجريبي، انظري شاشتك 🔔"); }
+    catch (e) { toast(e.message, true); }
+    te.disabled = false;
+  };
+  const di = document.getElementById("push-disable");
+  if (di) di.onclick = async () => {
+    if (!confirm("إيقاف إشعارات الشاشة على كل أجهزتك؟ ستبقى التنبيهات داخل التطبيق.")) return;
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe().catch(() => {});
+      await api("/api/push/unsubscribe", { method: "POST", body: { all: true } });
+      toast("أُوقفت إشعارات الشاشة"); viewDashboard(tab);
+    } catch (e) { toast(e.message, true); }
+  };
+}
+function noticeCenterHTML(me) {
+  const list = (me.notifications || []).filter(n => !n.read);
+  if (!list.length) return "";
+  return `<div class="card" style="margin-top:10px;border-color:var(--gold)">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <b style="color:var(--plum)">🔔 تنبيهات جديدة (${list.length})</b>
+      <button type="button" class="btn small ghost" id="notif-read-all" style="margin-inline-start:auto">تعليم الكل كمقروء</button>
+    </div>
+    ${list.slice(0, 10).map(n => `<button type="button" data-notif="${esc(n.id)}" data-notif-url="${esc(n.url || "#/dashboard")}"
+      style="display:block;width:100%;text-align:start;background:#fff8ec;border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-top:8px;cursor:pointer;font-family:inherit">
+      <b>${esc(n.title)}</b><div style="color:var(--muted);font-size:14px">${esc(n.body)}</div>
+      <small style="color:var(--muted)">${msgTime(n.at)}</small></button>`).join("")}
+  </div>`;
+}
+function reportStoreModal(store) {
+  openModal(`<h2>الإبلاغ عن متجر «${esc(store.name)}»</h2>
+    <p class="hint" style="color:var(--muted)">يصل بلاغك لإدارة المتجر داخل التطبيق فورًا وتراجعه، دون ظهور اسمك للبائعة.</p>
+    <form class="form" id="report-form">
+      <div class="field"><label>سبب البلاغ</label>
+        <select name="reason" required>
+          <option value="">اختاري السبب…</option>
+          <option>محتوى مخالف</option><option>منتج ممنوع</option>
+          <option>إعلان مضلل</option><option>أخرى</option>
+        </select></div>
+      <div class="field"><label>تفاصيل إضافية (اختياري)</label>
+        <textarea name="note" rows="3" maxlength="500" placeholder="ما الذي لاحظتِه؟"></textarea></div>
+      <button class="btn primary" type="submit">إرسال البلاغ لإدارة المتجر</button>
+    </form>`);
+  document.getElementById("report-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/report/" + store.slug, { method: "POST",
+        body: { reason: fd.get("reason"), note: fd.get("note") } });
+      closeModal(); toast("وصل بلاغك لإدارة المتجر، شكرًا لك 🌸");
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
 /* ---------- Router ---------- */
 function route() {
   closeModal();
@@ -1315,4 +1462,12 @@ route();
 verifySession();
 setTimeout(() => document.getElementById("splash").classList.add("hide"), 1100);
 document.getElementById("splash").addEventListener("click", e => e.currentTarget.classList.add("hide"));
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", e => {
+    if (e.data && e.data.type === "matjari-open" && e.data.url) {
+      const hash = new URL(e.data.url).hash;
+      if (hash) { if (location.hash === hash) route(); else location.hash = hash; }
+    }
+  });
+}

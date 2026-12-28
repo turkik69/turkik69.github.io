@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.7";
+const VERSION = "matjari-v1.0.8";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -222,6 +222,164 @@ function computeTrust(store, orders) {
   const verified = !!store.verifiedOverride || checks.every(c => c.met);
   return { badges, verified, verification: { goal: VERIFY_GOAL, checks }, rating: rs, ordersValid: valid.length };
 }
+
+/* ---- push notifications (v1.0.8): Web Push (RFC 8291 aes128gcm + VAPID)
+   for sellers and platform admin. Secrets are Worker bindings only:
+   VAPID_PRIVATE_JWK (secret_text), VAPID_PUBLIC_KEY (plain_text).
+   Every event also lands in an in-app notice center (notices:<email>) so
+   nothing is lost when push is off/unsupported. Admin identity in any
+   member-facing text is always «إدارة المتجر», never her name/account. */
+const b64u = b => { let t = ""; const u = new Uint8Array(b);
+  for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode(...u.subarray(i, i + 8192));
+  return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const b64uDec = s => { s = String(s).replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "="; const bin = atob(s);
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; };
+const concatBytes = (...arrs) => { const n = arrs.reduce((a, x) => a + x.length, 0);
+  const out = new Uint8Array(n); let o = 0;
+  for (const a of arrs) { out.set(a, o); o += a.length; } return out; };
+async function hkdfExpand(prk, info, len) {
+  const out = []; let prev = new Uint8Array(0), done = 0;
+  for (let i = 1; done < len; i++) {
+    const k = await crypto.subtle.importKey("raw", prk, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    prev = new Uint8Array(await crypto.subtle.sign("HMAC", k, concatBytes(prev, info, new Uint8Array([i]))));
+    out.push(prev); done += prev.length;
+  }
+  return concatBytes(...out).slice(0, len);
+}
+async function hkdfExtract(salt, ikm) {
+  const k = await crypto.subtle.importKey("raw", salt, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", k, ikm));
+}
+async function encryptPushPayload(sub, payloadObj) {
+  const uaPublic = b64uDec(sub.keys.p256dh);
+  const authSecret = b64uDec(sub.keys.auth);
+  const eph = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const asPublic = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const uaKey = await crypto.subtle.importKey("raw", uaPublic, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, eph.privateKey, 256));
+  const prkKey = await hkdfExtract(authSecret, ecdh);
+  const ikm = await hkdfExpand(prkKey, concatBytes(enc.encode("WebPush: info\0"), uaPublic, asPublic), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hkdfExtract(salt, ikm);
+  const cek = await hkdfExpand(prk, enc.encode("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdfExpand(prk, enc.encode("Content-Encoding: nonce\0"), 12);
+  const plain = concatBytes(enc.encode(JSON.stringify(payloadObj)), new Uint8Array([2]));
+  const aesKey = await crypto.subtle.importKey("raw", cek, { name: "AES-GCM" }, false, ["encrypt"]);
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, plain));
+  const rs = new Uint8Array(4); new DataView(rs.buffer).setUint32(0, 4096);
+  return concatBytes(salt, rs, new Uint8Array([asPublic.length]), asPublic, cipher);
+}
+async function vapidAuth(env, endpoint) {
+  const aud = new URL(endpoint).origin;
+  const header = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const claims = b64u(enc.encode(JSON.stringify({ aud,
+    exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: "mailto:support@byyassmin.com" })));
+  const unsigned = header + "." + claims;
+  const key = await crypto.subtle.importKey("jwk", JSON.parse(env.VAPID_PRIVATE_JWK),
+    { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc.encode(unsigned));
+  return "vapid t=" + unsigned + "." + b64u(sig) + ", k=" + env.VAPID_PUBLIC_KEY;
+}
+async function sendPush(env, sub, payloadObj) {
+  const body = await encryptPushPayload(sub, payloadObj);
+  const r = await fetch(sub.endpoint, { method: "POST", headers: {
+    "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
+    "TTL": "86400", "Urgency": "high",
+    "Authorization": await vapidAuth(env, sub.endpoint) }, body });
+  return r.status;
+}
+/* One event -> one in-app notice + one push per device, deduped by
+   eventKey so retries never double-notify. Dead endpoints (404/410)
+   are pruned. Never throws: notification failure must not break the
+   order/message that triggered it. */
+async function notifyAccount(env, email, ev) {
+  try {
+    if (!email || !ev || !ev.eventKey) return { sent: 0, deduped: false };
+    const claimKey = "pushevent:" + email + ":" + ev.eventKey;
+    if (await env.MATJARI.get(claimKey)) return { sent: 0, deduped: true };
+    await env.MATJARI.put(claimKey, "1", { expirationTtl: 60 * 60 * 24 * 30 });
+    const notice = { id: uid("ntf_"), kind: ev.kind || "info", title: ev.title,
+      body: ev.body || "", url: ev.url || "#/dashboard", at: new Date().toISOString(), read: false };
+    const list = (await getJSON(env, "notices:" + email)) || [];
+    list.unshift(notice);
+    await putJSON(env, "notices:" + email, list.slice(0, 50));
+    const rec = (await getJSON(env, "pushsubs:" + email)) || { enabled: false, subs: [] };
+    if (!rec.enabled || !rec.subs.length || !env.VAPID_PRIVATE_JWK || !env.VAPID_PUBLIC_KEY)
+      return { sent: 0, deduped: false, notice };
+    let sent = 0; const keep = [];
+    for (const sub of rec.subs) {
+      try {
+        const st = await sendPush(env, sub,
+          { title: ev.title, body: ev.body || "", url: "./" + (ev.url || "#/dashboard"),
+            tag: "matjari-" + ev.eventKey });
+        if (st >= 200 && st < 300) { sent++; keep.push(sub); }
+        else if (st === 404 || st === 410) { /* dead endpoint: prune */ }
+        else keep.push(sub);
+      } catch { keep.push(sub); }
+    }
+    if (keep.length !== rec.subs.length) {
+      rec.subs = keep;
+      await putJSON(env, "pushsubs:" + email, rec);
+    }
+    return { sent, deduped: false, notice };
+  } catch (e) { console.error("notify failed", ev && ev.kind); return { sent: 0, deduped: false }; }
+}
+async function adminEmails(env) {
+  let idx = (await getJSON(env, "admin-emails")) || [];
+  if (!idx.length) {
+    const listed = await env.MATJARI.list({ prefix: "seller:" });
+    for (const k of listed.keys.slice(0, 200)) {
+      const s = await getJSON(env, k.name);
+      if (s && s.role === "admin") idx.push(s.email);
+    }
+    if (idx.length) await putJSON(env, "admin-emails", idx);
+  }
+  return idx;
+}
+async function notifyAdmins(env, ev, exceptEmail) {
+  const emails = await adminEmails(env);
+  let sent = 0;
+  for (const email of emails) {
+    if (exceptEmail && email === exceptEmail) continue;
+    sent += (await notifyAccount(env, email, ev)).sent;
+  }
+  return sent;
+}
+/* Subscription expiry lifecycle notices: reminder 3 days before, grace
+   start, downgrade after grace. Each fires once per expiry date; the
+   daily cron runs this for every store, and /api/me runs it for the
+   signed-in seller so the in-app notice appears even without cron. */
+async function checkPlanNotices(env, store) {
+  try {
+    if (!store || store.demo || !store.owner) return;
+    const ps = planState(store);
+    if (!ps.expiresAt) return;
+    store.plan = store.plan || {};
+    const flags = store.plan.notified = store.plan.notified || {};
+    let changed = false;
+    const fire = async (kind, title, body) => {
+      await notifyAccount(env, store.owner, { kind, title, body,
+        url: "#/dashboard/plans", eventKey: "plan:" + store.slug + ":" + kind + ":" + ps.expiresAt });
+    };
+    if (ps.state === "active" && ps.daysLeft <= 3 && flags.expiryFor !== ps.expiresAt) {
+      flags.expiryFor = ps.expiresAt; changed = true;
+      await fire("plan-expiry", "🔔 اشتراكك يقترب من الانتهاء",
+        "اشتراكك " + ps.label + " ينتهي بعد " + ps.daysLeft + (ps.daysLeft === 1 ? " يوم" : " أيام") + ". جدّدي من تبويب الاشتراك.");
+    } else if (ps.state === "grace" && flags.graceFor !== ps.expiresAt) {
+      flags.graceFor = ps.expiresAt; changed = true;
+      await fire("plan-grace", "⏳ انتهى اشتراكك وأنت في فترة السماح",
+        "عندك ٣ أيام سماح، جدّدي اشتراكك " + ps.label + " حتى لا تُخفى منتجاتك الزائدة.");
+    } else if (ps.state === "expired" && flags.expiredFor !== ps.expiresAt) {
+      flags.expiredFor = ps.expiresAt; changed = true;
+      await fire("plan-expired", "رجع متجرك للباقة المجانية",
+        "انتهى اشتراكك وتُخفى المنتجات الزائدة عن حد المجانية دون حذفها. جدّدي لتعود كما كانت.");
+    }
+    if (changed) await saveStore(env, store);
+  } catch (e) { console.error("plan notices failed"); }
+}
+
 async function publicStoreFull(env, store) {
   const orders = (await getJSON(env, "orders:" + store.slug)) || [];
   const trust = computeTrust(store, orders);
@@ -250,7 +408,7 @@ async function handle(env, req) {
     const bytes = Uint8Array.from(atob(ICONS[iconMatch[1]]), c => c.charCodeAt(0));
     return new Response(bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800", ...CORS } });
   }
-  if (path === "/health") return json({ ok: true, version: VERSION, kv: !!env.MATJARI });
+  if (path === "/health") return json({ ok: true, version: VERSION, kv: !!env.MATJARI, push: !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) });
   let body = {};
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
     const raw = await req.text();
@@ -371,7 +529,37 @@ async function handle(env, req) {
     const waText = lines.join("\n");
     const waNumber = String(store.whatsapp || "").replace(/\D/g, "");
     const waUrl = waNumber ? "https://wa.me/" + waNumber + "?text=" + encodeURIComponent(waText) : "";
+    if (!store.demo && store.owner)
+      await notifyAccount(env, store.owner, { kind: "new-order",
+        title: "🛍️ طلب جديد في متجرك",
+        body: "طلب " + order.no + " بقيمة " + total.toFixed(3) + " ر.ع — افتحي طلباتك للتفاصيل",
+        url: "#/dashboard/orders", eventKey: "order:" + order.id });
     return json({ ok: true, order, waText, waUrl });
+  }
+
+  // ---- public store report -> admin notice + push ----
+  m = path.match(/^\/api\/report\/([a-z0-9-]+)$/);
+  if (m && req.method === "POST") {
+    const store = await loadStore(env, m[1]);
+    if (!store || store.demo) return err("المتجر غير موجود", 404);
+    const reason = clean(body.reason, 60), note = clean(body.note, 500);
+    if (!["محتوى مخالف", "منتج ممنوع", "إعلان مضلل", "أخرى"].includes(reason))
+      return err("اختاري سبب البلاغ أولًا");
+    const ip = req.headers.get("cf-connecting-ip") || "unknown";
+    const rlKey = "reportrl:" + await sha256hex(ip + ":" + store.slug + ":" + new Date().toISOString().slice(0, 10));
+    const rl = Number(await env.MATJARI.get(rlKey)) || 0;
+    if (rl >= 5) return err("وصل بلاغك من قبل، شكرًا لك. إدارة المتجر تراجعه.", 429);
+    await env.MATJARI.put(rlKey, String(rl + 1), { expirationTtl: 60 * 60 * 24 });
+    const report = { id: uid("rep_"), slug: store.slug, storeName: store.name,
+      reason, note, at: new Date().toISOString(), status: "new" };
+    const reports = (await getJSON(env, "reports")) || [];
+    reports.unshift(report);
+    await putJSON(env, "reports", reports.slice(0, 200));
+    await notifyAdmins(env, { kind: "store-report",
+      title: "🚩 بلاغ جديد عن متجر",
+      body: "بلاغ عن متجر «" + store.name + "» لسبب: " + reason,
+      url: "#/dashboard/admin", eventKey: "report:" + report.id });
+    return json({ ok: true, reported: true });
   }
 
   // ---- register ----
@@ -437,6 +625,13 @@ async function handle(env, req) {
     const idx = (await getJSON(env, "subreq-index")) || [];
     await putJSON(env, "subreq-index", idx.filter(id => !myReqs.some(r => r.id === id)));
     await env.MATJARI.delete("msgs:" + seller.slug);
+    await env.MATJARI.delete("pushsubs:" + seller.email);
+    await env.MATJARI.delete("notices:" + seller.email);
+    const peListed = await env.MATJARI.list({ prefix: "pushevent:" + seller.email + ":" });
+    for (const k of peListed.keys) await env.MATJARI.delete(k.name);
+    const adminIdx = (await getJSON(env, "admin-emails")) || [];
+    if (adminIdx.includes(seller.email))
+      await putJSON(env, "admin-emails", adminIdx.filter(e => e !== seller.email));
     const log = (await getJSON(env, "subaudit")) || [];
     await putJSON(env, "subaudit", log.map(e =>
       e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
@@ -451,6 +646,7 @@ async function handle(env, req) {
     return json({ ok: true, deleted: true });
   }
   if (path === "/api/me" && req.method === "GET") {
+    await checkPlanNotices(env, store);
     const orders = (await getJSON(env, "orders:" + seller.slug)) || [];
     const record = (await getJSON(env, "ratings:" + seller.slug)) || { list: [], byOrder: {} };
     const ps = planState(store);
@@ -484,6 +680,11 @@ async function handle(env, req) {
       messages: myThread.list,
       unreadMessages: myThread.list.filter(x => x.from === "admin" && !x.readBySeller).length,
       adminUnread,
+      notifications: ((await getJSON(env, "notices:" + seller.email)) || []).slice(0, 30),
+      unreadNotifications: ((await getJSON(env, "notices:" + seller.email)) || []).filter(n => !n.read).length,
+      push: await (async () => { const r = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
+        return { enabled: !!r.enabled, devices: (r.subs || []).length,
+          configured: !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) }; })(),
       plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })) });
   }
 
@@ -491,6 +692,64 @@ async function handle(env, req) {
     store.notices = (store.notices || []).filter(n => n.id !== clean(body.id, 60));
     await saveStore(env, store);
     return json({ ok: true, notices: store.notices });
+  }
+
+  /* ---- push notifications: seller/admin devices ---- */
+  if (path === "/api/push/config" && req.method === "GET") {
+    const rec = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
+    return json({ ok: true, publicKey: env.VAPID_PUBLIC_KEY || "",
+      enabled: !!rec.enabled, devices: (rec.subs || []).length });
+  }
+  if (path === "/api/push/subscribe" && req.method === "POST") {
+    const sub = body.subscription || {};
+    const endpoint = clean(sub.endpoint, 1000);
+    const p256dh = clean(sub.keys && sub.keys.p256dh, 200);
+    const auth = clean(sub.keys && sub.keys.auth, 100);
+    if (!/^https:\/\//.test(endpoint) || p256dh.length < 80 || auth.length < 20)
+      return err("تعذّر تسجيل هذا الجهاز للإشعارات، حدّثي الصفحة وحاولي مرة أخرى");
+    const rec = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
+    rec.subs = (rec.subs || []).filter(x => x.endpoint !== endpoint);
+    rec.subs.push({ endpoint, keys: { p256dh, auth }, at: new Date().toISOString() });
+    rec.subs = rec.subs.slice(-5);
+    rec.enabled = true;
+    await putJSON(env, "pushsubs:" + seller.email, rec);
+    return json({ ok: true, enabled: true, devices: rec.subs.length });
+  }
+  if (path === "/api/push/unsubscribe" && req.method === "POST") {
+    const rec = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
+    if (body.all) { rec.subs = []; rec.enabled = false; }
+    else {
+      rec.subs = (rec.subs || []).filter(x => x.endpoint !== clean(body.endpoint, 1000));
+      if (!rec.subs.length) rec.enabled = false;
+    }
+    await putJSON(env, "pushsubs:" + seller.email, rec);
+    return json({ ok: true, enabled: !!rec.enabled, devices: rec.subs.length });
+  }
+  if (path === "/api/push/test" && req.method === "POST") {
+    const rec = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
+    if (!rec.enabled || !rec.subs.length)
+      return err("فعّلي الإشعارات على هذا الجهاز أولًا ثم جرّبي الإشعار التجريبي");
+    let sent = 0; const keep = [];
+    for (const sub of rec.subs) {
+      try {
+        const st = await sendPush(env, sub, { title: "🔔 إشعارات متجري تعمل",
+          body: "هذا إشعار تجريبي — ستصلك الطلبات والرسائل على هذه الشاشة فور وصولها.",
+          url: "./#/dashboard", tag: "matjari-test-" + Date.now() });
+        if (st >= 200 && st < 300) { sent++; keep.push(sub); }
+        else if (st === 404 || st === 410) { /* prune */ }
+        else keep.push(sub);
+      } catch { keep.push(sub); }
+    }
+    if (keep.length !== rec.subs.length) { rec.subs = keep; await putJSON(env, "pushsubs:" + seller.email, rec); }
+    if (!sent) return err("لم يصل الإشعار التجريبي لهذا الجهاز، تأكدي من سماح الإشعارات في إعدادات هاتفك ثم حاولي");
+    return json({ ok: true, sent });
+  }
+  if (path === "/api/notifications/read" && req.method === "POST") {
+    const list = (await getJSON(env, "notices:" + seller.email)) || [];
+    const id = clean(body.id, 60);
+    for (const n of list) if (!id || n.id === id) n.read = true;
+    await putJSON(env, "notices:" + seller.email, list);
+    return json({ ok: true, unread: list.filter(n => !n.read).length });
   }
 
   /* ---- subscriptions: seller side ---- */
@@ -523,6 +782,10 @@ async function handle(env, req) {
     await putJSON(env, "subreq-index", index.slice(0, 1000));
     await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
       package: pkg, amount: def.price, requestId: request.id });
+    await notifyAdmins(env, { kind: "subscription-request",
+      title: "👑 طلب اشتراك جديد",
+      body: "متجر «" + store.name + "» طلب " + def.label + " (" + def.price.toFixed(3) + " ر.ع) — بانتظار تأكيد التحويل",
+      url: "#/dashboard/admin", eventKey: "subreq:" + request.id }, seller.email);
     const { decidedBy, email, ...safeRequest } = request;
     return json({ ok: true, request: safeRequest });
   }
@@ -547,6 +810,10 @@ async function handle(env, req) {
     thread.list.push(msg);
     thread.list = thread.list.slice(-200);
     await putJSON(env, "msgs:" + seller.slug, thread);
+    await notifyAdmins(env, { kind: "seller-message",
+      title: "✉️ رسالة جديدة من بائعة",
+      body: "وصلتك رسالة من متجر «" + store.name + "» — افتحي إدارة المتجر للرد",
+      url: "#/dashboard/admin", eventKey: "msg:" + msg.id }, seller.email);
     return json({ ok: true, message: msg, messages: thread.list });
   }
 
@@ -572,6 +839,8 @@ async function handle(env, req) {
       if (!target) return err("لا حساب بهذا البريد، يجب أن تسجّل أولًا في متجري", 404);
       target.role = "admin";
       await putJSON(env, "seller:" + email, target);
+      const idx = (await getJSON(env, "admin-emails")) || [];
+      if (!idx.includes(email)) { idx.push(email); await putJSON(env, "admin-emails", idx); }
       await auditLog(env, { action: "promote", slug: seller.slug, storeName: store.name, promotedSlug: target.slug });
       return json({ ok: true, promoted: target.slug });
     }
@@ -620,6 +889,14 @@ async function handle(env, req) {
       await auditLog(env, { action: decision, slug: request.slug, storeName: request.storeName,
         package: request.package, amount: request.amount, requestId: request.id,
         reason: request.rejectReason || "" });
+      await notifyAccount(env, request.email, decision === "approved"
+        ? { kind: "subscription-approved", title: "✅ فعّلت إدارة المتجر اشتراكك",
+            body: "عضويتك " + PLANS[request.package].label + " مفعّلة الآن حتى " +
+              new Date(request.planExpiresAt).toLocaleDateString("ar-OM", { dateStyle: "medium" }),
+            url: "#/dashboard/plans", eventKey: "subdec:" + request.id + ":approved" }
+        : { kind: "subscription-rejected", title: "طلب اشتراكك لم يُقبل",
+            body: "من إدارة المتجر: " + request.rejectReason + " — راسلي الإدارة من تبويب مراسلة الإدارة إن احتجت.",
+            url: "#/dashboard/plans", eventKey: "subdec:" + request.id + ":rejected" });
       return json({ ok: true, request });
     }
     if (path === "/api/admin/messages" && req.method === "GET") {
@@ -650,6 +927,11 @@ async function handle(env, req) {
       thread.list.push(msg);
       thread.list = thread.list.slice(-200);
       await putJSON(env, "msgs:" + m[1], thread);
+      if (target.owner && target.owner !== seller.email)
+        await notifyAccount(env, target.owner, { kind: "admin-message",
+          title: "✉️ رد من إدارة المتجر",
+          body: "وصلتك رسالة من إدارة المتجر — افتحي مراسلة الإدارة لقراءتها",
+          url: "#/dashboard/messages", eventKey: "msg:" + msg.id });
       return json({ ok: true, message: msg, messages: thread.list });
     }
     m = path.match(/^\/api\/admin\/messages\/([a-z0-9-]+)\/read$/);
@@ -678,7 +960,8 @@ async function handle(env, req) {
             available: !!p.available, featured: !!p.featured })) });
       }
       stores.sort((a, b) => String(a.name).localeCompare(String(b.name), "ar"));
-      return json({ ok: true, stores, audit: audit.slice(0, 100), reasons: MOD_REASONS });
+      return json({ ok: true, stores, audit: audit.slice(0, 100), reasons: MOD_REASONS,
+        reports: ((await getJSON(env, "reports")) || []).slice(0, 50) });
     }
     m = path.match(/^\/api\/admin\/moderation\/([a-z0-9-]+)\/products\/([\w-]+)\/delete$/);
     if (m && req.method === "POST") {
@@ -711,6 +994,11 @@ async function handle(env, req) {
         storeName: target.name, productId: removed.id, productName: removed.name,
         reason, note, at: notice.at });
       await putJSON(env, "modaudit", audit.slice(0, 500));
+      if (target.owner && target.owner !== seller.email)
+        await notifyAccount(env, target.owner, { kind: "listing-removed",
+          title: "🛡️ حذفت إدارة المتجر إعلانًا مخالفًا",
+          body: "حُذف إعلان «" + removed.name + "» لسبب: " + reason + " — التفاصيل في مراسلة الإدارة",
+          url: "#/dashboard/messages", eventKey: "mod:" + notice.id });
       return json({ ok: true, removed: { id: removed.id, name: removed.name } });
     }
     return err("غير موجود", 404);
@@ -811,5 +1099,15 @@ export default {
   async fetch(req, env) {
     try { return await handle(env, req); }
     catch (e) { return err("حدث خطأ في الخادم، حاول مرة أخرى", 500); }
+  },
+  /* Daily cron: subscription expiry/grace/downgrade push notices. */
+  async scheduled(event, env) {
+    const listed = await env.MATJARI.list({ prefix: "store:" });
+    for (const k of listed.keys.slice(0, 200)) {
+      const slug = k.name.slice(6);
+      if (slug === "demo") continue;
+      const st = await getJSON(env, k.name);
+      if (st) await checkPlanNotices(env, st);
+    }
   },
 };
