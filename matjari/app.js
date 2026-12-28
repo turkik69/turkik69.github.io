@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.9";
+const VERSION = "1.0.10";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -179,8 +179,9 @@ function storeHeadHTML(store, compact) {
         ${store.demo ? `<span class="chip demo">متجر تجريبي — منتجات عيّنة</span>` : ""}
         ${store.category ? `<span class="chip">${esc(categoryLabel(store.category))}</span>` : ""}
         ${store.wilayat ? `<span class="chip">📍 ${esc(store.wilayat)}</span>` : ""}
-        ${store.deliveryNote ? `<span class="chip">🚚 ${esc(store.deliveryNote)}</span>` : ""}
-        ${store.deliveryFee ? `<span class="chip">رسوم التوصيل ${omr(store.deliveryFee)}</span>` : ""}
+        ${store.deliveryEnabled !== false ? `<span class="chip">🚚 التوصيل متاح${store.deliveryFee ? " · الرسوم " + omr(store.deliveryFee) : ""}</span>` : ""}
+        ${store.deliveryEnabled !== false && store.deliveryNote ? `<span class="chip">${esc(store.deliveryNote)}</span>` : ""}
+        ${store.pickupEnabled !== false ? `<span class="chip">🏠 الاستلام من المنزل متاح</span>` : ""}
       </div>
     </section>`;
 }
@@ -345,7 +346,9 @@ async function viewStore(slug) {
   }
   function checkout() {
     const items = cartItems();
-    let fulfil = "delivery";
+    const canDelivery = store.deliveryEnabled !== false;
+    const canPickup = store.pickupEnabled !== false;
+    let fulfil = canDelivery ? "delivery" : "pickup";
     openModal(`<h2>إتمام الطلب من «${esc(store.name)}»</h2>
       <ul style="margin:0 0 12px;padding-inline-start:20px;color:var(--muted)">
         ${items.map(x => `<li>${esc(x.p.name)} × ${x.qty} — ${omr(x.p.price * x.qty)}</li>`).join("")}
@@ -353,11 +356,13 @@ async function viewStore(slug) {
       <form class="form" id="co-form">
         <div class="field"><label>اسمك *</label><input name="name" required autocomplete="name" placeholder="مثال: مريم البلوشي"></div>
         <div class="field"><label>رقم هاتفك *</label><input name="phone" required inputmode="tel" autocomplete="tel" placeholder="9XXXXXXX"></div>
+        <div class="field"><label>طريقة الاستلام *</label>
         <div class="seg" id="fulfil-seg">
-          <button type="button" data-f="delivery" class="on">🚚 توصيل${store.deliveryFee ? " (" + omr(store.deliveryFee) + ")" : ""}</button>
-          <button type="button" data-f="pickup">🏠 استلام من المتجر</button>
-        </div>
+          ${canDelivery ? `<button type="button" data-f="delivery" class="${fulfil === "delivery" ? "on" : ""}">🚚 التوصيل${store.deliveryFee ? " (+" + omr(store.deliveryFee) + ")" : ""}</button>` : ""}
+          ${canPickup ? `<button type="button" data-f="pickup" class="${fulfil === "pickup" ? "on" : ""}">🏠 الاستلام من المنزل</button>` : ""}
+        </div></div>
         <div class="field" id="addr-field"><label>عنوان التوصيل *</label><input name="address" placeholder="الولاية، الحي، أقرب علامة"></div>
+        <p class="hint" id="pickup-note" style="color:var(--muted);margin:0;display:none">🏠 الاستلام من المنزل بلا رسوم${store.pickupNote ? " — " + esc(store.pickupNote) : ""}. العنوان الدقيق تشاركه البائعة معك على واتساب بعد تأكيد الطلب.</p>
         <div class="field"><label>ملاحظة (اختياري)</label><textarea name="note" rows="2" placeholder="وقت مناسب، بدون سكر، إهداء…"></textarea></div>
         <div class="card" style="padding:12px 16px" id="co-total"></div>
         <button class="btn wa" type="submit" id="co-submit">📲 إرسال الطلب عبر واتساب</button>
@@ -368,8 +373,9 @@ async function viewStore(slug) {
       const sub = cartTotal();
       const del = fulfil === "delivery" ? (store.deliveryFee || 0) : 0;
       const vat = store.vatEnabled ? (sub + del) * 0.05 : 0;
-      totalBox.innerHTML = `المجموع الفرعي: <b>${omr(sub)}</b>${del ? `<br>رسوم التوصيل: <b>${omr(del)}</b>` : ""}${vat ? `<br>ضريبة القيمة المضافة ٥٪: <b>${omr(vat)}</b>` : ""}<br>الإجمالي: <b style="color:var(--rose-d);font-size:19px">${omr(sub + del + vat)}</b>`;
+      totalBox.innerHTML = `المجموع الفرعي: <b>${omr(sub)}</b>${fulfil === "delivery" ? `<br>رسوم التوصيل: <b>${omr(del)}</b>` : `<br>الاستلام من المنزل: <b>بلا رسوم</b>`}${vat ? `<br>ضريبة القيمة المضافة ٥٪: <b>${omr(vat)}</b>` : ""}<br>الإجمالي: <b style="color:var(--rose-d);font-size:19px">${omr(sub + del + vat)}</b>`;
       document.getElementById("addr-field").style.display = fulfil === "delivery" ? "" : "none";
+      document.getElementById("pickup-note").style.display = fulfil === "pickup" ? "" : "none";
     };
     drawTotal();
     document.querySelectorAll("#fulfil-seg button").forEach(b => b.onclick = () => {
@@ -479,7 +485,7 @@ function invoiceHTML(store, o) {
       <div style="text-align:left;color:var(--muted)">${esc(date)}<br>${o.paid ? "✅ مدفوعة" : "غير مدفوعة بعد"}</div>
     </div>
     <p style="margin:0 0 10px">الزبونة: <b>${esc(o.name)}</b> · ${esc(o.phone)}<br>
-    ${o.fulfil === "delivery" ? "🚚 توصيل إلى: " + esc(o.address) : "🏠 استلام من المتجر"}
+    ${o.fulfil === "delivery" ? "🚚 توصيل إلى: " + esc(o.address) : "🏠 الاستلام من المنزل"}
     ${o.note ? "<br>ملاحظة: " + esc(o.note) : ""}</p>
     <table><thead><tr><th>المنتج</th><th>السعر</th><th>الكمية</th><th>المجموع</th></tr></thead>
     <tbody>
@@ -550,10 +556,16 @@ function viewRegister() {
           <select name="category"><option value="">اختري نوع متجرك (اختياري)</option>
           ${STORE_CATEGORIES.map(([id, label]) => `<option value="${id}">${label}</option>`).join("")}</select>
           <div class="hint">نجهّز لك غلافًا جاهزًا يناسب نوع متجرك، وتقدرين تغييره أو رفع صورتك الخاصة من الإعدادات.</div></div>
+        <div class="field"><label>خدمات الاستلام المتاحة لزبوناتك</label>
+          <label class="switch"><input type="checkbox" name="deliveryEnabled" checked> 🚚 التوصيل متاح حاليًا</label>
+          <label class="switch"><input type="checkbox" name="pickupEnabled" checked> 🏠 الاستلام من المنزل متاح</label>
+          <div class="hint">فعّلي واحدة على الأقل؛ الزبونة تختار عند الطلب وتُضاف رسوم التوصيل تلقائيًا إن اختارته.</div></div>
         <div class="row2">
           <div class="field"><label>رسوم التوصيل (ر.ع)</label><input name="deliveryFee" type="number" step="0.001" min="0" value="1"></div>
-          <div class="field"><label>وصف قصير للمتجر</label><input name="tagline" placeholder="حلويات منزلية تُصنع عند الطلب"></div>
+          <div class="field"><label>ملاحظة التوصيل / المناطق</label><input name="deliveryNote" placeholder="التوصيل داخل الولاية خلال يومين"></div>
         </div>
+        <div class="field"><label>ملاحظة الاستلام من المنزل</label><input name="pickupNote" placeholder="المنطقة العامة ومواعيد الاستلام — العنوان الدقيق على واتساب بعد الطلب"></div>
+        <div class="field"><label>وصف قصير للمتجر</label><input name="tagline" placeholder="حلويات منزلية تُصنع عند الطلب"></div>
         <div class="field"><label>البريد الإلكتروني *</label><input name="email" type="email" required autocomplete="email"></div>
         <div class="field"><label>كلمة المرور *</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
           <div class="hint">٦ أحرف على الأقل.</div></div>
@@ -568,6 +580,8 @@ function viewRegister() {
       const res = await api("/api/register", { method: "POST", body: {
         storeName: fd.get("storeName"), slug: fd.get("slug"), whatsapp: fd.get("whatsapp"),
         wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"), tagline: fd.get("tagline"),
+        deliveryEnabled: !!fd.get("deliveryEnabled"), pickupEnabled: !!fd.get("pickupEnabled"),
+        deliveryNote: fd.get("deliveryNote"), pickupNote: fd.get("pickupNote"),
         email: fd.get("email"), password: fd.get("password"), category: fd.get("category"),
       }});
       setSession(res.token, res.store && res.store.slug);
@@ -686,7 +700,7 @@ async function viewDashboard(tab = "overview") {
             <span class="status st-${o.status}">${STATUS_AR[o.status]}</span>
             ${o.paid ? `<span class="paid-tag">✅ مدفوع</span>` : ""}
             <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${new Date(o.at).toLocaleString("ar-OM",{dateStyle:"medium",timeStyle:"short"})}</span></div>
-          <div><b>${esc(o.name)}</b> · ${esc(o.phone)} · ${o.fulfil === "delivery" ? "🚚 " + esc(o.address) : "🏠 استلام"}</div>
+          <div><b>${esc(o.name)}</b> · ${esc(o.phone)} · ${o.fulfil === "delivery" ? "🚚 " + esc(o.address) : "🏠 استلام من المنزل"}</div>
           <ul>${o.items.map(i => `<li>${esc(i.name)} × ${i.qty} — ${omr(i.line)}</li>`).join("")}</ul>
           ${o.note ? `<div style="color:var(--muted)">ملاحظة: ${esc(o.note)}</div>` : ""}
           <div>الإجمالي: <b style="color:var(--rose-d)">${omr(o.total)}</b></div>
@@ -797,10 +811,15 @@ async function viewDashboard(tab = "overview") {
           <select name="category"><option value="">اختري نوع متجرك (اختياري)</option>
           ${STORE_CATEGORIES.map(([id, label]) => `<option value="${id}">${label}</option>`).join("")}</select>
           <div class="hint">نجهّز لك غلافًا جاهزًا يناسب نوع متجرك، وتقدرين تغييره أو رفع صورتك الخاصة من الإعدادات.</div></div>
+        <div class="field"><label>خدمات الاستلام المتاحة لزبوناتك</label>
+          <label class="switch"><input type="checkbox" name="deliveryEnabled" ${store.deliveryEnabled !== false ? "checked" : ""}> 🚚 التوصيل متاح حاليًا</label>
+          <label class="switch"><input type="checkbox" name="pickupEnabled" ${store.pickupEnabled !== false ? "checked" : ""}> 🏠 الاستلام من المنزل متاح</label>
+          <div class="hint">فعّلي واحدة على الأقل؛ الزبونة تختار عند الطلب وتُضاف رسوم التوصيل تلقائيًا إن اختارته.</div></div>
         <div class="row2">
           <div class="field"><label>رسوم التوصيل (ر.ع)</label><input name="deliveryFee" type="number" step="0.001" min="0" value="${store.deliveryFee || 0}"></div>
-          <div class="field"><label>ملاحظة التوصيل</label><input name="deliveryNote" value="${esc(store.deliveryNote || "")}" placeholder="توصيل خلال يومين داخل الولاية"></div>
+          <div class="field"><label>ملاحظة التوصيل / المناطق</label><input name="deliveryNote" value="${esc(store.deliveryNote || "")}" placeholder="توصيل خلال يومين داخل الولاية"></div>
         </div>
+        <div class="field"><label>ملاحظة الاستلام من المنزل</label><input name="pickupNote" value="${esc(store.pickupNote || "")}" placeholder="المنطقة العامة ومواعيد الاستلام — العنوان الدقيق على واتساب بعد الطلب"></div>
         <label class="switch"><input type="checkbox" name="vatEnabled" ${store.vatEnabled ? "checked" : ""}> إضافة ضريبة القيمة المضافة ٥٪ (للمسجلين فقط)</label>
         <button class="btn primary" type="submit">حفظ الإعدادات</button>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -994,6 +1013,8 @@ async function viewDashboard(tab = "overview") {
           name: fd.get("name"), tagline: fd.get("tagline"), whatsapp: fd.get("whatsapp"),
           wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"),
           deliveryNote: fd.get("deliveryNote"), vatEnabled: !!fd.get("vatEnabled"),
+          deliveryEnabled: !!fd.get("deliveryEnabled"), pickupEnabled: !!fd.get("pickupEnabled"),
+          pickupNote: fd.get("pickupNote"),
           ...(logoData !== undefined ? { logo: logoData } : {}),
           ...(avatarData !== undefined ? { profilePhoto: avatarData } : {}),
           category: fd.get("category"), cover: coverData,

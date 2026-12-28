@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.9";
+const VERSION = "matjari-v1.0.10";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -191,7 +191,7 @@ async function sweepOrphans(env) {
 const DEMO_STORE = {
   slug: "demo", name: "متجر تجريبي — حلويات البيت", owner: "demo", demo: true,
   whatsapp: "", wilayat: "مسقط", deliveryNote: "توصيل داخل مسقط خلال يومين (تجريبي)",
-  deliveryFee: 1.5, vatEnabled: false, logo: "", profilePhoto: "", category: "sweets", cover: "covers/sweets-a.webp", tagline: "منتجات تجريبية للتجربة فقط — ليست للبيع الحقيقي",
+  deliveryFee: 1.5, deliveryEnabled: true, pickupEnabled: true, pickupNote: "الاستلام من المنزل بالتنسيق على واتساب (تجريبي)", vatEnabled: false, logo: "", profilePhoto: "", category: "sweets", cover: "covers/sweets-a.webp", tagline: "منتجات تجريبية للتجربة فقط — ليست للبيع الحقيقي",
   rating: { sum: 0, count: 0, items: {} }, plan: { tier: "free" },
   createdAt: "2026-12-28T00:00:00.000Z",
 };
@@ -215,7 +215,16 @@ async function authSeller(env, req) {
   return seller ? { ...seller, token } : null;
 }
 function publicStore(s) {
-  const { owner, rating, verifiedOverride, plan, notices, removedListings, ...rest } = s; return rest;
+  const { owner, rating, verifiedOverride, plan, notices, removedListings, ...rest } = s;
+  /* Existing stores predate the toggles: both methods on, fee preserved. */
+  rest.deliveryEnabled = s.deliveryEnabled !== false;
+  rest.pickupEnabled = s.pickupEnabled !== false;
+  rest.pickupNote = s.pickupNote || "";
+  return rest;
+}
+function fulfilOptions(store) {
+  return { delivery: store.deliveryEnabled !== false,
+           pickup: store.pickupEnabled !== false };
 }
 /* Deleting a product also removes its ratings from the store aggregate so
    no orphan rating inflates the store average. Order/invoice history keeps
@@ -553,7 +562,12 @@ async function handle(env, req) {
     const note = clean(body.note, 300), address = clean(body.address, 200);
     if (!name) return err("اكتب اسمك");
     if (phone.replace(/\D/g, "").length < 8) return err("اكتب رقم هاتف صحيح");
-    if (fulfil === "delivery" && !address) return err("اكتب عنوان التوصيل أو اختر الاستلام");
+    const opts = fulfilOptions(store);
+    if (fulfil === "delivery" && !opts.delivery)
+      return err("التوصيل غير متاح حاليًا في هذا المتجر، اختر الاستلام من المنزل");
+    if (fulfil === "pickup" && !opts.pickup)
+      return err("الاستلام من المنزل غير متاح في هذا المتجر، اختر التوصيل");
+    if (fulfil === "delivery" && !address) return err("اكتب عنوان التوصيل");
     const itemsIn = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
     if (!itemsIn.length) return err("السلة فارغة");
     const items = [];
@@ -583,13 +597,13 @@ async function handle(env, req) {
       "رقم الطلب: " + order.no,
       "الاسم: " + name,
       "الهاتف: " + phone,
-      fulfil === "delivery" ? "التوصيل إلى: " + address : "الاستلام من المتجر",
+      fulfil === "delivery" ? "طريقة الاستلام: التوصيل إلى: " + address : "طريقة الاستلام: الاستلام من المنزل" + (store.pickupNote ? " — " + store.pickupNote : ""),
       "—",
       ...items.map(i => "• " + i.name + " × " + i.qty + " = " + i.line.toFixed(3) + " ر.ع"),
       "—",
       "المجموع الفرعي: " + subtotal.toFixed(3) + " ر.ع",
     ];
-    if (delivery) lines.push("رسوم التوصيل: " + delivery.toFixed(3) + " ر.ع");
+    if (fulfil === "delivery") lines.push("رسوم التوصيل: " + delivery.toFixed(3) + " ر.ع");
     if (vat) lines.push("ضريبة القيمة المضافة ٥٪: " + vat.toFixed(3) + " ر.ع");
     lines.push("الإجمالي: " + total.toFixed(3) + " ر.ع");
     if (note) lines.push("ملاحظة: " + note);
@@ -641,6 +655,10 @@ async function handle(env, req) {
     if (!storeName) return err("اكتب اسم المتجر");
     if (!validSlug(slug)) return err("رابط المتجر: أحرف إنجليزية صغيرة وأرقام وشرطة، ٣–٣٠ حرفًا");
     if (whatsapp.length < 8) return err("اكتب رقم واتساب صحيحًا مع رمز الدولة");
+    const deliveryEnabled = body.deliveryEnabled !== false;
+    const pickupEnabled = body.pickupEnabled !== false;
+    if (!deliveryEnabled && !pickupEnabled)
+      return err("فعّلي خدمة واحدة على الأقل: التوصيل أو الاستلام من المنزل");
     if (await getJSON(env, "seller:" + email)) return err("هذا البريد مسجل من قبل، سجّل دخولك");
     if (await getJSON(env, "store:" + slug)) return err("رابط المتجر مستخدم، جرّب رابطًا آخر");
     const salt = uid("s");
@@ -648,7 +666,8 @@ async function handle(env, req) {
     const store = {
       slug, name: storeName, owner: email, whatsapp: whatsapp.startsWith("968") ? whatsapp : "968" + whatsapp.replace(/^0+/, ""),
       wilayat: clean(body.wilayat, 60), deliveryNote: clean(body.deliveryNote, 200),
-      deliveryFee: money(body.deliveryFee), vatEnabled: !!body.vatEnabled,
+      deliveryFee: money(body.deliveryFee), deliveryEnabled, pickupEnabled,
+      pickupNote: clean(body.pickupNote, 200), vatEnabled: !!body.vatEnabled,
       logo: validImage(body.logo) ? (body.logo || "") : "", tagline: clean(body.tagline, 140),
       profilePhoto: validImage(body.profilePhoto) ? (body.profilePhoto || "") : "",
       rating: { sum: 0, count: 0, items: {} },
@@ -1114,6 +1133,15 @@ async function handle(env, req) {
     if (body.deliveryNote !== undefined) store.deliveryNote = clean(body.deliveryNote, 200);
     if (body.tagline !== undefined) store.tagline = clean(body.tagline, 140);
     if (body.deliveryFee !== undefined) store.deliveryFee = money(body.deliveryFee);
+    if (body.deliveryEnabled !== undefined || body.pickupEnabled !== undefined) {
+      const nextDelivery = body.deliveryEnabled !== undefined ? !!body.deliveryEnabled : store.deliveryEnabled !== false;
+      const nextPickup = body.pickupEnabled !== undefined ? !!body.pickupEnabled : store.pickupEnabled !== false;
+      if (!nextDelivery && !nextPickup)
+        return err("فعّلي خدمة واحدة على الأقل: التوصيل أو الاستلام من المنزل");
+      store.deliveryEnabled = nextDelivery;
+      store.pickupEnabled = nextPickup;
+    }
+    if (body.pickupNote !== undefined) store.pickupNote = clean(body.pickupNote, 200);
     if (body.vatEnabled !== undefined) store.vatEnabled = !!body.vatEnabled;
     if (body.logo !== undefined) { if (!validImage(body.logo)) return err("الصورة كبيرة، جرّب صورة أصغر"); store.logo = body.logo || ""; }
     if (body.profilePhoto !== undefined) { if (!validImage(body.profilePhoto)) return err("الصورة الشخصية كبيرة، جرّبي صورة أصغر"); store.profilePhoto = body.profilePhoto || ""; }
