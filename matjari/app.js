@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.5";
+const VERSION = "1.0.6";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -126,6 +126,7 @@ function trustLineHTML(store) {
   return `<div class="trust-line">
     <span class="trust-stars">${starsRow(t.rating.avg, t.rating.count)}</span>
     ${t.verified ? `<span class="badge-chip verified">✓ حساب موثّق</span>` : ""}
+    ${t.membership ? `<span class="badge-chip membership ${t.membership.tier}" title="عضوية مدفوعة، منفصلة عن التوثيق المكتسب">${t.membership.icon} ${esc(t.membership.label)}</span>` : ""}
     ${badges}
   </div>`;
 }
@@ -241,6 +242,7 @@ function productCard(p, cart) {
   const inCart = cart ? (cart[p.id] || 0) : 0;
   return `<article class="product">
     <div class="ph">${p.photo ? `<img${cutoutClass(p.photo)} src="${p.photo}" alt="${esc(p.name)}">` : esc(p.emoji || "🛍️")}
+      ${p.featured ? `<span class="featured-tag">⭐ مميز</span>` : ""}
       ${p.available ? "" : `<span class="unavail">غير متاح حاليًا</span>`}</div>
     <div class="body">
       <h3>${esc(p.name)}</h3>
@@ -539,6 +541,27 @@ function viewRegister() {
 
 /* ---------- Dashboard ---------- */
 const STATUS_AR = { new: "جديد", confirmed: "تم التأكيد", delivered: "تم التسليم", cancelled: "ملغي" };
+const PLAN_DEFS = [
+  { id: "free", icon: "🧺", label: "المجانية", price: 0, per: "دائمًا",
+    benefits: ["متجرك برابط وQR", "حتى ٥ منتجات نشطة", "طلبات واتساب وفاتورة عربية", "تقييمات وشارات وتوثيق مكتسب"] },
+  { id: "silver", icon: "🥈", label: "العضوية الفضية", price: 5, per: "شهريًا (٣٠ يومًا)",
+    benefits: ["حتى ٢٥ منتجًا نشطًا", "منتجان مميزان مثبّتان في الأعلى ⭐", "شارة «🥈 عضوية فضية» على متجرك", "كل مزايا المجانية"] },
+  { id: "gold", icon: "👑", label: "العضوية الذهبية", price: 10, per: "شهريًا (٣٠ يومًا)",
+    benefits: ["منتجات بلا حد", "٥ منتجات مميزة مثبّتة ⭐", "شارة «👑 عضوية ذهبية» على متجرك", "أولوية ظهور مستقبلًا في دليل المتاجر"] },
+];
+const planLabel = id => ({ free: "المجانية", silver: "العضوية الفضية", gold: "العضوية الذهبية", trial: "أسبوع تجريبي فضي" })[id] || id;
+const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("ar-OM", { dateStyle: "medium" }) : "";
+function planBannerHTML(me) {
+  const p = me.plan;
+  if (!p) return "";
+  if (p.state === "grace")
+    return `<div class="plan-banner warn">⏳ انتهى اشتراكك ${esc(p.label)} وأنت في فترة سماح ٣ أيام حتى ${fmtDate(p.graceEndsAt)}. جدّدي من تبويب «الاشتراك» حتى لا تُخفى منتجاتك الزائدة.</div>`;
+  if (p.state === "expired")
+    return `<div class="plan-banner warn">انتهى اشتراكك ورجع متجرك للباقة المجانية، والمنتجات الزائدة عن الحد مخفية لا محذوفة. جدّدي من تبويب «الاشتراك» لتعود كما كانت.</div>`;
+  if (p.state === "active" && p.daysLeft <= 3)
+    return `<div class="plan-banner warn">🔔 اشتراكك ${esc(p.label)} ينتهي بعد ${p.daysLeft} ${p.daysLeft === 1 ? "يوم" : "أيام"} (${fmtDate(p.expiresAt)}). جدّدي من تبويب «الاشتراك».</div>`;
+  return "";
+}
 async function viewDashboard(tab = "overview") {
   if (!token()) { location.hash = "#/login"; return; }
   app.innerHTML = `<div class="loading">جارٍ تحميل لوحة متجرك… 🧺</div>`;
@@ -551,10 +574,11 @@ async function viewDashboard(tab = "overview") {
   const store = me.store, orders = me.orders || [];
   const sales = orders.filter(o => o.status !== "cancelled").reduce((a, o) => a + o.total, 0);
   const newCount = orders.filter(o => o.status === "new").length;
-  const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"]];
+  const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["plans","👑 الاشتراك"],["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"],
+    ...(me.isAdmin ? [["admin","🛡️ طلبات الاشتراك"]] : [])];
   let body = "";
   if (tab === "overview") {
-    body = `<div class="stats">
+    body = `${planBannerHTML(me)}<div class="stats">
         <div class="stat"><div class="n">${store.products.length}</div><div class="l">منتج</div></div>
         <div class="stat"><div class="n">${orders.length}</div><div class="l">طلب</div></div>
         <div class="stat"><div class="n">${newCount}</div><div class="l">طلب جديد</div></div>
@@ -590,22 +614,29 @@ async function viewDashboard(tab = "overview") {
         </div>
       </div>`;
   } else if (tab === "products") {
-    body = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    const all = me.allProducts || store.products;
+    const p = me.plan || {};
+    body = `${planBannerHTML(me)}<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <h2 class="section-title" style="margin:0">منتجاتك</h2>
         <button class="btn primary small" id="add-product" style="margin-inline-start:auto">+ منتج جديد</button></div>
-      <div style="height:14px"></div>
-      ${store.products.length
-        ? `<div class="grid">${store.products.map(p => `<article class="product">
-            <div class="ph">${p.photo ? `<img${cutoutClass(p.photo)} src="${p.photo}" alt="">` : esc(p.emoji || "🛍️")}
-            ${p.available ? "" : `<span class="unavail">غير متاح</span>`}</div>
-            <div class="body"><h3>${esc(p.name)}</h3>
-            <div class="card-stars">${starsRow(p.rating ? p.rating.avg : 0, p.rating ? p.rating.count : 0)}</div>
-            <p class="desc">${esc(p.desc || "")}</p>
-            <span class="price">${omr(p.price)}</span>
+      <p class="hint" style="color:var(--muted)">باقتك ${esc(p.label || "المجانية")}: المنتجات النشطة ${p.activeCount ?? all.filter(x => x.available).length}${p.cap ? " من " + p.cap : " بلا حد"}${p.featuredAllowance ? ` · المميزة المثبّتة ${all.filter(x => x.featuredEffective).length} من ${p.featuredAllowance}` : " · التمييز ⭐ من مزايا الفضية والذهبية"}</p>
+      <div style="height:6px"></div>
+      ${all.length
+        ? `<div class="grid">${all.map(pr => `<article class="product">
+            <div class="ph">${pr.photo ? `<img${cutoutClass(pr.photo)} src="${pr.photo}" alt="">` : esc(pr.emoji || "🛍️")}
+            ${pr.featuredEffective ? `<span class="featured-tag">⭐ مميز</span>` : ""}
+            ${pr.available ? "" : `<span class="unavail">غير متاح</span>`}
+            ${pr.hiddenByPlan ? `<span class="unavail plan-hidden">مخفي بحد الباقة</span>` : ""}</div>
+            <div class="body"><h3>${esc(pr.name)}</h3>
+            <div class="card-stars">${starsRow(pr.rating ? pr.rating.avg : 0, pr.rating ? pr.rating.count : 0)}</div>
+            <p class="desc">${esc(pr.desc || "")}</p>
+            <span class="price">${omr(pr.price)}</span>
+            ${pr.hiddenByPlan ? `<p class="hint" style="color:var(--bad);margin:0">هذا المنتج مخفي عن الزبونات لأنك تجاوزت حد باقتك، وهو محفوظ لا محذوف. <a href="#/dashboard/plans">رقّي اشتراكك</a> ليظهر.</p>` : ""}
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
-              <button class="btn small ghost" data-edit="${p.id}">✏️ تعديل</button>
-              <button class="btn small ghost" data-toggle="${p.id}">${p.available ? "إخفاء مؤقتًا" : "إظهار"}</button>
-              <button class="btn small danger" data-del="${p.id}">حذف</button>
+              <button class="btn small ghost" data-edit="${pr.id}">✏️ تعديل</button>
+              <button class="btn small ghost" data-feature="${pr.id}">${pr.featured ? "إلغاء التمييز" : "⭐ تمييز"}</button>
+              <button class="btn small ghost" data-toggle="${pr.id}">${pr.available ? "إخفاء مؤقتًا" : "إظهار"}</button>
+              <button class="btn small danger" data-del="${pr.id}">حذف</button>
             </div></div></article>`).join("")}</div>`
         : `<div class="empty"><div class="eic">🧺</div><p>لا منتجات بعد. أضيفي أول منتج بصورته وسعره.</p></div>`}`;
   } else if (tab === "orders") {
@@ -639,6 +670,45 @@ async function viewDashboard(tab = "overview") {
           <a class="btn ghost small" target="_blank" rel="noopener" href="https://api.qrserver.com/v1/create-qr-code/?size=800x800&margin=16&color=40233a&data=${encodeURIComponent(url)}">تنزيل QR كبيرًا</a>
         </div>
       </div>`;
+  } else if (tab === "plans") {
+    const p = me.plan || { tier: "free", label: "المجانية", state: "free" };
+    const pending = (me.subscriptions || []).find(r => r.status === "pending");
+    body = `${planBannerHTML(me)}
+      <h2 class="section-title" style="margin-top:0">👑 اشتراك متجرك</h2>
+      <div class="card plan-current">
+        <div><b>باقتك الحالية: ${esc(p.label)}</b>${p.trial ? " (أسبوع تجريبي)" : ""}
+        ${p.state === "active" ? `<div class="hint">ينتهي في ${fmtDate(p.expiresAt)} — باقي ${p.daysLeft} ${p.daysLeft === 1 ? "يوم" : "أيام"}</div>` : ""}
+        ${p.state === "grace" ? `<div class="hint">في فترة سماح حتى ${fmtDate(p.graceEndsAt)}</div>` : ""}
+        <div class="hint">المنتجات النشطة ${p.activeCount ?? 0}${p.cap ? " من " + p.cap : " بلا حد"}${p.grandfatherCap > 5 && p.tier === "free" ? " — منتجاتك الموجودة قبل الاشتراكات تبقى ظاهرة كلها" : ""}</div></div>
+        ${p.tier === "gold" ? `<span class="badge-chip membership gold">👑 عضوية ذهبية</span>`
+          : p.tier === "silver" ? `<span class="badge-chip membership silver">🥈 عضوية فضية</span>` : ""}
+      </div>
+      ${pending ? `<div class="plan-banner">⏳ طلبك لباقة ${esc(planLabel(pending.package))} (${omr(pending.amount)}) بانتظار موافقة مسؤولة النظام منذ ${fmtDate(pending.createdAt)}. سيُفعَّل اشتراكك فور تأكيد وصول التحويل.</div>` : ""}
+      <div class="plans-grid">${PLAN_DEFS.map(def => `
+        <div class="card plan-card ${p.tier === def.id && p.state !== "expired" ? "current" : ""} ${def.id === "gold" ? "gold" : ""}">
+          <div class="plan-icon">${def.icon}</div><h3>${def.label}</h3>
+          <div class="plan-price">${def.price ? omr(def.price) : "مجانًا"}<small> ${def.per}</small></div>
+          <ul>${def.benefits.map(b => `<li>${b}</li>`).join("")}</ul>
+          ${def.id === "free"
+            ? `<button class="btn ghost" disabled>${p.tier === "free" ? "باقتك الحالية" : "الأساسية دائمًا"}</button>`
+            : `<button class="btn ${def.id === "gold" ? "gold-btn" : "primary"}" data-plan="${def.id}" ${pending ? "disabled" : ""}>${p.tier === def.id && p.state === "active" ? "تجديد " + def.label : "اختيار " + def.label}</button>`}
+        </div>`).join("")}
+      </div>
+      ${!p.trialUsed ? `<div class="card plan-trial">
+        <div><b>🎁 أسبوع تجريبي فضي بريال واحد</b><div class="hint">مرة واحدة لكل متجر: ٢٥ منتجًا ومنتجان مميزان لمدة ٧ أيام، بنفس خطوات التحويل والموافقة.</div></div>
+        <button class="btn dark" data-plan="trial" ${pending ? "disabled" : ""}>جرّبي أسبوعًا بريال</button></div>` : ""}
+      <p class="hint" style="color:var(--muted)">الدفع بتحويل بنكي لمسؤولة النظام، وتُفعَّل العضوية بعد تأكيد وصول التحويل. شارة «حساب موثّق» تُكتسب بنشاط متجرك فقط ولا تُشترى، وشارة العضوية منفصلة عنها. عند انتهاء الاشتراك توجد فترة سماح ٣ أيام، ثم ترجع الباقة للمجانية وتُخفى المنتجات الزائدة دون حذفها.</p>
+      ${(me.subscriptions || []).length ? `<h3 style="color:var(--plum)">طلبات اشتراكك</h3>
+        ${me.subscriptions.map(r => `<div class="order"><div class="head">
+          <span class="no">${esc(planLabel(r.package))} — ${omr(r.amount)}</span>
+          <span class="status ${r.status === "approved" ? "st-delivered" : r.status === "rejected" ? "st-cancelled" : "st-new"}">${{pending:"بانتظار الموافقة",approved:"مقبولة ✓",rejected:"مرفوضة"}[r.status]}</span>
+          <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${fmtDate(r.createdAt)}</span></div>
+          ${r.status === "approved" ? `<div class="hint">فعّلت من ${fmtDate(r.planSince)} إلى ${fmtDate(r.planExpiresAt)}</div>` : ""}
+          ${r.status === "rejected" ? `<div class="hint" style="color:var(--bad)">سبب الرفض: ${esc(r.rejectReason || "")}</div>` : ""}
+        </div>`).join("")}` : ""}`;
+  } else if (tab === "admin" && me.isAdmin) {
+    body = `<h2 class="section-title" style="margin-top:0">🛡️ طلبات الاشتراك — مسؤولة النظام</h2>
+      <div id="admin-box" class="loading">جارٍ تحميل الطلبات…</div>`;
   } else if (tab === "settings") {
     body = `<h2 class="section-title" style="margin-top:0">إعدادات المتجر</h2>
       <form class="form card" id="settings-form" style="padding:22px">
@@ -710,16 +780,23 @@ async function viewDashboard(tab = "overview") {
     else { try { await navigator.clipboard.writeText(url); toast("نُسخ الرابط"); } catch { toast("تعذّرت المشاركة", true); } }
   };
   if (tab === "products") {
+    const all = me.allProducts || store.products;
     document.getElementById("add-product").onclick = () => productForm(store, null);
     app.querySelectorAll("[data-edit]").forEach(b => b.onclick = () =>
-      productForm(store, store.products.find(p => p.id === b.dataset.edit)));
+      productForm(store, all.find(p => p.id === b.dataset.edit)));
+    app.querySelectorAll("[data-feature]").forEach(b => b.onclick = async () => {
+      const p = all.find(x => x.id === b.dataset.feature);
+      try { await api("/api/products/" + p.id, { method: "PUT", body: { featured: !p.featured } });
+        toast(p.featured ? "أُلغي تمييز المنتج" : "⭐ صار المنتج مميزًا مثبّتًا في الأعلى"); viewDashboard("products"); }
+      catch (e) { toast(e.message, true); }
+    });
     app.querySelectorAll("[data-toggle]").forEach(b => b.onclick = async () => {
-      const p = store.products.find(x => x.id === b.dataset.toggle);
+      const p = all.find(x => x.id === b.dataset.toggle);
       try { await api("/api/products/" + p.id, { method: "PUT", body: { available: !p.available } }); viewDashboard("products"); }
       catch (e) { toast(e.message, true); }
     });
     app.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
-      const p = store.products.find(x => x.id === b.dataset.del);
+      const p = all.find(x => x.id === b.dataset.del);
       if (!confirm("حذف «" + p.name + "» نهائيًا؟")) return;
       try { await api("/api/products/" + p.id, { method: "DELETE" }); toast("حُذف المنتج"); viewDashboard("products"); }
       catch (e) { toast(e.message, true); }
@@ -738,6 +815,10 @@ async function viewDashboard(tab = "overview") {
     app.querySelectorAll("[data-invoice]").forEach(b => b.onclick = () =>
       showInvoice(store, orders.find(x => x.id === b.dataset.invoice)));
   }
+  if (tab === "plans") {
+    app.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => subscriptionRequestModal(b.dataset.plan));
+  }
+  if (tab === "admin" && me.isAdmin) loadAdminBox();
   hydrateCovers();
   if (tab === "settings") {
     let logoData;
@@ -795,7 +876,8 @@ async function viewDashboard(tab = "overview") {
     const avatarRemove = document.getElementById("avatar-remove");
     if (avatarRemove) avatarRemove.onclick = () => { avatarData = ""; drawAvatarPrev(""); toast("ستُزال الصورة عند الحفظ"); };
     document.getElementById("export-data").onclick = () => {
-      const blob = new Blob([JSON.stringify({ store, orders, trust: me.trust || null, ratings: me.ratings || [] }, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ store, orders, trust: me.trust || null, ratings: me.ratings || [],
+        plan: me.plan || null, subscriptions: me.subscriptions || [] }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = "matjari-" + store.slug + ".json"; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -848,6 +930,150 @@ async function viewDashboard(tab = "overview") {
       } catch (err) { toast(err.message, true); }
     };
   }
+}
+/* ---------- Subscriptions ---------- */
+async function subscriptionRequestModal(pkg) {
+  const def = pkg === "trial"
+    ? { label: "الأسبوع التجريبي الفضي", price: 1 }
+    : PLAN_DEFS.find(d => d.id === pkg);
+  openModal(`<h2>طلب ${esc(def.label)} — ${omr(def.price)}</h2>
+    <div class="loading" id="transfer-box">جارٍ جلب بيانات التحويل…</div>`);
+  let instructions = "";
+  try { instructions = (await api("/api/subscription/transfer-info")).transferInstructions; }
+  catch (e) { toast(e.message, true); closeModal(); return; }
+  const box = document.getElementById("transfer-box");
+  if (!box) return;
+  box.outerHTML = `
+    <ol class="sub-steps">
+      <li>حوّلي <b>${omr(def.price)}</b> إلى مسؤولة النظام حسب البيانات التالية:</li>
+    </ol>
+    <div class="wa-preview" style="white-space:pre-wrap">${esc(instructions)}</div>
+    <ol class="sub-steps" start="2">
+      <li>بعد التحويل، اكتبي ملاحظة التحويل أو مرجعه، وأرفقي صورة الإيصال إن رغبت.</li>
+      <li>تقدّمين الطلب هنا، وتفعّله المسؤولة بعد تأكيد وصول التحويل، ويصلك التفعيل في لوحتك.</li>
+    </ol>
+    <form class="form" id="sub-form">
+      <div class="field"><label>ملاحظة التحويل / المرجع *</label>
+        <textarea name="note" rows="2" required placeholder="مثال: حوّلت من حسابي باسمي، مرجع التحويل …"></textarea></div>
+      <div class="field"><label>صورة الإيصال (اختياري)</label><input type="file" id="receipt-file" accept="image/*">
+        <div class="hint">تُضغط تلقائيًا، ولا يراها إلا أنت ومسؤولة النظام.</div></div>
+      <div id="receipt-prev"></div>
+      <button class="btn primary" type="submit" id="sub-submit">تقديم طلب الاشتراك</button>
+    </form>`;
+  let receiptData = "";
+  document.getElementById("receipt-file").onchange = e => {
+    const file = e.target.files[0]; e.target.value = "";
+    if (file) compressImage(file, 900, d => {
+      receiptData = d;
+      document.getElementById("receipt-prev").innerHTML =
+        `<div class="photo-prev-box"><img src="${d}" alt="إيصال التحويل"></div>`;
+    });
+  };
+  document.getElementById("sub-form").onsubmit = async e => {
+    e.preventDefault();
+    const btn = document.getElementById("sub-submit");
+    btn.disabled = true; btn.textContent = "جارٍ تقديم الطلب…";
+    try {
+      await api("/api/subscription/request", { method: "POST", body: {
+        package: pkg, note: new FormData(e.target).get("note"), receipt: receiptData } });
+      closeModal();
+      toast("وصل طلبك لمسؤولة النظام، يُفعَّل بعد تأكيد التحويل 🌸");
+      viewDashboard("plans");
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false; btn.textContent = "تقديم طلب الاشتراك";
+    }
+  };
+}
+async function loadAdminBox() {
+  const box = document.getElementById("admin-box");
+  if (!box) return;
+  let data;
+  try { data = await api("/api/admin/subscriptions"); }
+  catch (e) { box.innerHTML = esc(e.message); return; }
+  const pending = data.requests.filter(r => r.status === "pending");
+  const decided = data.requests.filter(r => r.status !== "pending");
+  const reqHTML = r => `<div class="order">
+    <div class="head"><span class="no">${esc(r.storeName)}</span>
+      <span class="status ${r.status === "approved" ? "st-delivered" : r.status === "rejected" ? "st-cancelled" : "st-new"}">${{pending:"بانتظار القرار",approved:"مقبولة ✓",rejected:"مرفوضة"}[r.status]}</span>
+      <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${fmtDate(r.createdAt)}</span></div>
+    <div>${esc(planLabel(r.package))} — <b>${omr(r.amount)}</b> · رابط المتجر: ${esc(r.slug)}</div>
+    ${r.note ? `<div style="color:var(--muted)">ملاحظة التحويل: ${esc(r.note)}</div>` : ""}
+    ${r.receipt ? `<button type="button" class="btn small ghost" data-receipt="${r.id}" style="margin-top:8px">🧾 عرض صورة الإيصال</button>` : ""}
+    ${r.status === "approved" ? `<div class="hint">فعّلت من ${fmtDate(r.planSince)} إلى ${fmtDate(r.planExpiresAt)}</div>` : ""}
+    ${r.status === "rejected" ? `<div class="hint" style="color:var(--bad)">سبب الرفض: ${esc(r.rejectReason || "")}</div>` : ""}
+    ${r.status === "pending" ? `<div class="acts">
+      <button class="btn small primary" data-approve="${r.id}">✅ تأكيد التحويل وتفعيل العضوية</button>
+      <button class="btn small danger" data-reject="${r.id}">رفض</button></div>` : ""}
+  </div>`;
+  box.className = "";
+  box.innerHTML = `
+    <div class="card" style="margin-bottom:16px">
+      <h3 style="margin:0 0 8px;color:var(--plum)">بيانات التحويل التي تراها البائعات</h3>
+      <p class="hint" style="color:var(--muted);margin:0 0 10px">تظهر فقط للبائعة المسجلة بعد اختيارها باقة، ولا تُنشر علنًا. اكتبي اسم البنك واسم صاحبة الحساب ورقم الحساب أو الآيبان أو رقم الهاتف للتحويل.</p>
+      <form class="form" id="admin-settings-form">
+        <div class="field"><textarea name="transferInstructions" rows="4" placeholder="مثال: بنك … — باسم … — آيبان …">${esc(data.transferInstructions || "")}</textarea></div>
+        <button class="btn primary" type="submit">حفظ بيانات التحويل</button>
+      </form>
+    </div>
+    <h3 style="color:var(--plum)">بانتظار القرار (${pending.length})</h3>
+    ${pending.length ? pending.map(reqHTML).join("") : `<div class="empty"><div class="eic">✅</div><p>لا طلبات معلقة الآن.</p></div>`}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:16px 0">
+      <button class="btn small dark" id="csv-btn">⬇️ تنزيل سجل الاشتراكات المقبولة CSV</button>
+    </div>
+    ${decided.length ? `<h3 style="color:var(--plum)">طلبات محسومة</h3>${decided.map(reqHTML).join("")}` : ""}
+    <div class="card" style="margin-top:16px">
+      <h3 style="margin:0 0 8px;color:var(--plum)">منح صلاحية مسؤولة أخرى</h3>
+      <p class="hint" style="color:var(--muted);margin:0 0 10px">تسجّل أولًا حسابًا عاديًا في متجري، ثم اكتبي بريدها هنا لتصبح مسؤولة نظام مثلِك.</p>
+      <form class="form" id="promote-form"><div class="field"><input name="email" type="email" required placeholder="بريد حسابها في متجري"></div>
+      <button class="btn ghost" type="submit">منح الصلاحية</button></form>
+    </div>
+    ${(data.audit || []).length ? `<h3 style="color:var(--plum)">سجل القرارات</h3>
+      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
+  box.querySelectorAll("[data-receipt]").forEach(b => b.onclick = () => {
+    const r = data.requests.find(x => x.id === b.dataset.receipt);
+    openModal(`<h2>إيصال تحويل ${esc(r.storeName)}</h2><img src="${r.receipt}" alt="إيصال التحويل" style="width:100%;border-radius:16px">`);
+  });
+  box.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
+    if (!confirm("تأكيد وصول التحويل وتفعيل العضوية؟")) return;
+    try { await api("/api/admin/subscriptions/" + b.dataset.approve + "/decision",
+      { method: "POST", body: { decision: "approved" } });
+      toast("فُعّلت العضوية ✅"); loadAdminBox(); }
+    catch (e) { toast(e.message, true); }
+  });
+  box.querySelectorAll("[data-reject]").forEach(b => b.onclick = async () => {
+    const reason = prompt("سبب الرفض كما سيظهر للبائعة:", "لم يُؤكَّد وصول التحويل بعد");
+    if (reason === null) return;
+    try { await api("/api/admin/subscriptions/" + b.dataset.reject + "/decision",
+      { method: "POST", body: { decision: "rejected", reason } });
+      toast("رُفض الطلب"); loadAdminBox(); }
+    catch (e) { toast(e.message, true); }
+  });
+  document.getElementById("admin-settings-form").onsubmit = async e => {
+    e.preventDefault();
+    try { await api("/api/admin/settings", { method: "PUT",
+      body: { transferInstructions: new FormData(e.target).get("transferInstructions") } });
+      toast("حُفظت بيانات التحويل 🌸"); }
+    catch (err) { toast(err.message, true); }
+  };
+  document.getElementById("promote-form").onsubmit = async e => {
+    e.preventDefault();
+    try { const r = await api("/api/admin/promote", { method: "POST",
+      body: { email: new FormData(e.target).get("email") } });
+      toast("صارت مسؤولة نظام: " + r.promoted); }
+    catch (err) { toast(err.message, true); }
+  };
+  document.getElementById("csv-btn").onclick = async () => {
+    try {
+      const r = await fetch(API + "/api/admin/subscriptions.csv",
+        { headers: { Authorization: "Bearer " + token() } });
+      if (!r.ok) throw new Error("تعذّر تنزيل السجل");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await r.blob());
+      a.download = "matjari-subscriptions.csv"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (e) { toast(e.message, true); }
+  };
 }
 function productForm(store, p) {
   let photoData = p ? p.photo : "";

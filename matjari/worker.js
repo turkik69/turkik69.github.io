@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.5";
+const VERSION = "matjari-v1.0.6";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -34,6 +34,91 @@ function validCover(s) {
 }
 function defaultCover(category) {
   return STORE_CATEGORIES.includes(category) && category !== "other" ? "covers/" + category + "-a.webp" : "";
+}
+
+/* ---- subscriptions (v1.0.6): manual transfer + admin activation ----
+   Free: 5 active products. Silver 5 OMR/30d: 25 + 2 featured.
+   Gold 10 OMR/30d: unlimited + 5 featured. One-time 1 OMR Silver trial week.
+   Verification stays earned by activity; paid badges are separate.
+   Grandfathering: stores existing before subscriptions keep every product
+   they already had visible (grandfatherCap = active count at first
+   subscription-aware load); caps only block adding beyond the cap. */
+const PLANS = {
+  free:   { tier: "free",   label: "المجانية",        price: 0,  days: 0,  cap: 5,    featured: 0 },
+  trial:  { tier: "silver", label: "أسبوع تجريبي فضي", price: 1,  days: 7,  cap: 25,   featured: 2 },
+  silver: { tier: "silver", label: "العضوية الفضية",  price: 5,  days: 30, cap: 25,   featured: 2 },
+  gold:   { tier: "gold",   label: "العضوية الذهبية", price: 10, days: 30, cap: null, featured: 5 },
+};
+const GRACE_DAYS = 3;
+const DAY = 864e5;
+function planState(store, now = Date.now()) {
+  const plan = store.plan || { tier: "free" };
+  const paid = plan.tier === "silver" || plan.tier === "gold";
+  const expiresAt = plan.expiresAt ? new Date(plan.expiresAt).getTime() : 0;
+  let state = "free", tier = "free";
+  if (paid && expiresAt > now) { state = "active"; tier = plan.tier; }
+  else if (paid && expiresAt && expiresAt + GRACE_DAYS * DAY > now) { state = "grace"; tier = plan.tier; }
+  else if (paid && expiresAt) state = "expired";
+  const def = PLANS[tier];
+  const grandfatherCap = Number(plan.grandfatherCap) || 0;
+  const cap = def.cap === null ? null : Math.max(def.cap, grandfatherCap);
+  return {
+    tier, state, label: def.label, cap, featuredAllowance: def.featured,
+    since: plan.since || null, expiresAt: plan.expiresAt || null,
+    graceEndsAt: paid && expiresAt ? new Date(expiresAt + GRACE_DAYS * DAY).toISOString() : null,
+    daysLeft: paid && expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / DAY)) : 0,
+    trial: !!plan.trial, trialUsed: !!plan.trialUsed, grandfatherCap,
+  };
+}
+function activeProducts(store) { return (store.products || []).filter(p => p.available); }
+/* Returns true when the store record changed and must be saved. */
+function ensurePlan(store) {
+  if (store.demo) return false;
+  store.plan = store.plan || { tier: "free", since: store.createdAt || new Date().toISOString() };
+  if (store.plan.grandfatheredAt === undefined) {
+    store.plan.grandfatherCap = activeProducts(store).length;
+    store.plan.grandfatheredAt = new Date().toISOString();
+    return true;
+  }
+  return false;
+}
+function membershipBadge(ps) {
+  if (ps.tier === "gold") return { tier: "gold", icon: "👑", label: "عضوية ذهبية" };
+  if (ps.tier === "silver") return { tier: "silver", icon: "🥈", label: "عضوية فضية" };
+  return null;
+}
+/* Products as customers see them: featured first (within allowance),
+   available products up to the cap, unavailable ones still listed.
+   Excess available products are hidden, never deleted. */
+function visibleProducts(store, ps) {
+  const all = store.products || [];
+  const featuredIds = new Set(all.filter(p => p.featured).slice(0, ps.featuredAllowance).map(p => p.id));
+  const sorted = [...all].sort((a, b) =>
+    (featuredIds.has(b.id) ? 1 : 0) - (featuredIds.has(a.id) ? 1 : 0));
+  let shownActive = 0;
+  const out = [];
+  for (const p of sorted) {
+    if (p.available) {
+      if (ps.cap !== null && shownActive >= ps.cap) continue;
+      shownActive++;
+    }
+    out.push({ ...p, featured: featuredIds.has(p.id) });
+  }
+  return out;
+}
+async function listSubRequests(env) {
+  const listed = await env.MATJARI.list({ prefix: "subreq:" });
+  const reqs = [];
+  for (const k of listed.keys) {
+    const r = await getJSON(env, k.name);
+    if (r) reqs.push(r);
+  }
+  return reqs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+}
+async function auditLog(env, entry) {
+  const log = (await getJSON(env, "subaudit")) || [];
+  log.unshift({ ...entry, at: new Date().toISOString() });
+  await putJSON(env, "subaudit", log.slice(0, 500));
 }
 
 const DEMO_STORE = {
@@ -124,11 +209,14 @@ async function publicStoreFull(env, store) {
   const orders = (await getJSON(env, "orders:" + store.slug)) || [];
   const trust = computeTrust(store, orders);
   const pub = publicStore(store);
-  pub.products = (pub.products || []).map(p => ({ ...p, rating: trust.rating.items[p.id] || { avg: 0, count: 0 } }));
+  const ps = planState(store);
+  pub.products = visibleProducts(store, ps)
+    .map(p => ({ ...p, rating: trust.rating.items[p.id] || { avg: 0, count: 0 } }));
   pub.trust = {
     verified: trust.verified,
     rating: { avg: trust.rating.avg, count: trust.rating.count },
     badges: trust.badges.filter(b => b.earned).map(({ id, icon, label }) => ({ id, icon, label })),
+    membership: membershipBadge(ps),
   };
   return pub;
 }
@@ -156,6 +244,7 @@ async function handle(env, req) {
   if (m && req.method === "GET") {
     const store = await loadStore(env, m[1]);
     if (!store) return err("المتجر غير موجود", 404);
+    if (ensurePlan(store)) await saveStore(env, store);
     return json({ ok: true, store: await publicStoreFull(env, store) });
   }
   // ---- item ratings: tied to a real order + the customer's phone ----
@@ -219,8 +308,9 @@ async function handle(env, req) {
     const itemsIn = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
     if (!itemsIn.length) return err("السلة فارغة");
     const items = [];
+    const orderable = visibleProducts(store, planState(store));
     for (const it of itemsIn) {
-      const p = (store.products || []).find(x => x.id === it.id);
+      const p = orderable.find(x => x.id === it.id);
       if (!p) return err("أحد المنتجات لم يعد موجودًا، حدّث الصفحة");
       if (!p.available) return err("المنتج «" + p.name + "» غير متاح حاليًا");
       const qty = Math.max(1, Math.min(99, parseInt(it.qty) || 1));
@@ -282,7 +372,8 @@ async function handle(env, req) {
       deliveryFee: money(body.deliveryFee), vatEnabled: !!body.vatEnabled,
       logo: validImage(body.logo) ? (body.logo || "") : "", tagline: clean(body.tagline, 140),
       profilePhoto: validImage(body.profilePhoto) ? (body.profilePhoto || "") : "",
-      rating: { sum: 0, count: 0, items: {} }, plan: { tier: "free", since: new Date().toISOString() },
+      rating: { sum: 0, count: 0, items: {} },
+      plan: { tier: "free", since: new Date().toISOString(), grandfatherCap: 0, grandfatheredAt: new Date().toISOString() },
       category: validCategory(body.category),
       cover: validCover(body.cover) && body.cover ? body.cover : defaultCover(validCategory(body.category)),
       products: [], createdAt: new Date().toISOString(),
@@ -311,10 +402,17 @@ async function handle(env, req) {
   if (!seller) return err("غير موجود", 404);
   const store = await loadStore(env, seller.slug);
   if (!store) return err("المتجر غير موجود", 404);
+  if (ensurePlan(store)) await saveStore(env, store);
+  const isAdmin = seller.role === "admin";
 
   if (path === "/api/account" && req.method === "DELETE") {
     if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
       return err("كلمة المرور غير صحيحة", 401);
+    for (const r of await listSubRequests(env))
+      if (r.slug === seller.slug) await env.MATJARI.delete("subreq:" + r.id);
+    const log = (await getJSON(env, "subaudit")) || [];
+    await putJSON(env, "subaudit", log.map(e =>
+      e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
     await env.MATJARI.delete("store:" + seller.slug);
     await env.MATJARI.delete("orders:" + seller.slug);
     await env.MATJARI.delete("ratings:" + seller.slug);
@@ -325,8 +423,128 @@ async function handle(env, req) {
   if (path === "/api/me" && req.method === "GET") {
     const orders = (await getJSON(env, "orders:" + seller.slug)) || [];
     const record = (await getJSON(env, "ratings:" + seller.slug)) || { list: [], byOrder: {} };
-    return json({ ok: true, email: seller.email, store: await publicStoreFull(env, store),
-      orders, trust: computeTrust(store, orders), ratings: record.list });
+    const ps = planState(store);
+    const subscriptions = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
+    const visibleIds = new Set(visibleProducts(store, ps).map(p => p.id));
+    const featuredIds = new Set((store.products || []).filter(p => p.featured)
+      .slice(0, ps.featuredAllowance).map(p => p.id));
+    const rs = ratingSummary(store);
+    return json({ ok: true, email: seller.email, isAdmin,
+      store: await publicStoreFull(env, store), orders,
+      allProducts: (store.products || []).map(p => ({ ...p,
+        rating: rs.items[p.id] || { avg: 0, count: 0 },
+        featuredEffective: featuredIds.has(p.id),
+        hiddenByPlan: p.available && !visibleIds.has(p.id) })),
+      trust: computeTrust(store, orders), ratings: record.list,
+      plan: { ...ps, activeCount: activeProducts(store).length,
+        featuredCount: (store.products || []).filter(p => p.featured).length },
+      subscriptions,
+      plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })) });
+  }
+
+  /* ---- subscriptions: seller side ---- */
+  if (path === "/api/subscription/transfer-info" && req.method === "GET") {
+    const settings = (await getJSON(env, "settings:subscriptions")) || {};
+    return json({ ok: true,
+      transferInstructions: settings.transferInstructions || "بيانات التحويل تُرسل عند الطلب — تواصلي مع الدعم support@byyassmin.com قبل التحويل." });
+  }
+  if (path === "/api/subscription/request" && req.method === "POST") {
+    const pkg = clean(body.package, 20);
+    const def = PLANS[pkg];
+    if (!def || pkg === "free") return err("اختاري باقة صحيحة");
+    const note = clean(body.note, 500);
+    if (!note && !body.receipt) return err("اكتبي ملاحظة التحويل أو مرجعه، أو أرفقي صورة الإيصال");
+    if (body.receipt && !validImage(body.receipt)) return err("صورة الإيصال كبيرة، جرّبي صورة أصغر");
+    const mine = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
+    if (mine.some(r => r.status === "pending"))
+      return err("عندك طلب اشتراك بانتظار موافقة المسؤولة، انتظري قرارها قبل طلب جديد", 409);
+    if (pkg === "trial" && (store.plan.trialUsed || mine.some(r => r.package === "trial" && r.status !== "rejected")))
+      return err("الأسبوع التجريبي بريال واحد مرة واحدة لكل متجر، وقد استُخدم", 409);
+    const request = {
+      id: uid("sub_"), slug: seller.slug, storeName: store.name, email: seller.email,
+      package: pkg, amount: def.price, note, receipt: body.receipt || "",
+      status: "pending", rejectReason: "", createdAt: new Date().toISOString(),
+      decidedAt: null, decidedBy: null, planSince: null, planExpiresAt: null,
+    };
+    await putJSON(env, "subreq:" + request.id, request);
+    await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
+      package: pkg, amount: def.price, requestId: request.id });
+    return json({ ok: true, request });
+  }
+
+  /* ---- subscriptions: admin (مسؤولة النظام) ---- */
+  if (path.startsWith("/api/admin/")) {
+    if (!isAdmin) return err("هذه الصفحة لمسؤولة النظام فقط", 403);
+    if (path === "/api/admin/subscriptions" && req.method === "GET") {
+      const settings = (await getJSON(env, "settings:subscriptions")) || {};
+      return json({ ok: true, requests: await listSubRequests(env),
+        audit: (await getJSON(env, "subaudit")) || [],
+        transferInstructions: settings.transferInstructions || "" });
+    }
+    if (path === "/api/admin/settings" && req.method === "PUT") {
+      const transferInstructions = clean(body.transferInstructions, 2000);
+      await putJSON(env, "settings:subscriptions",
+        { transferInstructions, updatedAt: new Date().toISOString(), updatedBy: seller.email });
+      await auditLog(env, { action: "settings", slug: seller.slug, storeName: store.name });
+      return json({ ok: true, transferInstructions });
+    }
+    if (path === "/api/admin/promote" && req.method === "POST") {
+      const email = clean(body.email, 120).toLowerCase();
+      const target = await getJSON(env, "seller:" + email);
+      if (!target) return err("لا حساب بهذا البريد، يجب أن تسجّل أولًا في متجري", 404);
+      target.role = "admin";
+      await putJSON(env, "seller:" + email, target);
+      await auditLog(env, { action: "promote", slug: seller.slug, storeName: store.name, promotedSlug: target.slug });
+      return json({ ok: true, promoted: target.slug });
+    }
+    if (path === "/api/admin/subscriptions.csv" && req.method === "GET") {
+      const rows = (await listSubRequests(env)).filter(r => r.status === "approved");
+      const csvCell = v => '"' + String(v ?? "").replace(/"/g, '""') + '"';
+      const csv = "﻿" + ["رقم الطلب","المتجر","رابط المتجر","الباقة","المبلغ ر.ع","تاريخ الطلب","تاريخ الموافقة","بداية الاشتراك","انتهاء الاشتراك","ملاحظة التحويل"]
+        .map(csvCell).join(",") + "\n" + rows.map(r =>
+        [r.id, r.storeName, r.slug, PLANS[r.package]?.label || r.package, r.amount,
+         r.createdAt, r.decidedAt, r.planSince, r.planExpiresAt, r.note].map(csvCell).join(",")).join("\n");
+      return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": "attachment; filename=matjari-subscriptions.csv", ...CORS } });
+    }
+    m = path.match(/^\/api\/admin\/subscriptions\/([\w-]+)\/decision$/);
+    if (m && req.method === "POST") {
+      const request = await getJSON(env, "subreq:" + m[1]);
+      if (!request) return err("طلب الاشتراك غير موجود", 404);
+      if (request.status !== "pending") return err("هذا الطلب حُسم من قبل", 409);
+      const decision = body.decision;
+      if (!["approved", "rejected"].includes(decision)) return err("قرار غير صحيح");
+      request.status = decision;
+      request.decidedAt = new Date().toISOString();
+      request.decidedBy = seller.email;
+      if (decision === "rejected") {
+        request.rejectReason = clean(body.reason, 300) || "لم يُؤكَّد وصول التحويل";
+      } else {
+        const target = await loadStore(env, request.slug);
+        if (!target) return err("متجر الطلب لم يعد موجودًا", 404);
+        ensurePlan(target);
+        const def = PLANS[request.package];
+        const now = Date.now();
+        const cur = target.plan || {};
+        const curExpiry = cur.expiresAt ? new Date(cur.expiresAt).getTime() : 0;
+        const sameTierActive = cur.tier === def.tier && curExpiry > now;
+        const since = sameTierActive ? (cur.since || new Date(now).toISOString()) : new Date(now).toISOString();
+        const expires = (sameTierActive ? curExpiry : now) + def.days * DAY;
+        target.plan = { ...cur, tier: def.tier, since,
+          expiresAt: new Date(expires).toISOString(),
+          trial: request.package === "trial",
+          trialUsed: !!cur.trialUsed || request.package === "trial" };
+        await saveStore(env, target);
+        request.planSince = since;
+        request.planExpiresAt = target.plan.expiresAt;
+      }
+      await putJSON(env, "subreq:" + request.id, request);
+      await auditLog(env, { action: decision, slug: request.slug, storeName: request.storeName,
+        package: request.package, amount: request.amount, requestId: request.id,
+        reason: request.rejectReason || "" });
+      return json({ ok: true, request });
+    }
+    return err("غير موجود", 404);
   }
   if (path === "/api/store" && req.method === "PUT") {
     if (body.name !== undefined) store.name = clean(body.name, 80) || store.name;
@@ -352,9 +570,17 @@ async function handle(env, req) {
     if (!name) return err("اكتب اسم المنتج");
     if (!(price > 0)) return err("اكتب سعرًا صحيحًا بالريال");
     if (!validImage(body.photo)) return err("الصورة كبيرة، جرّب صورة أصغر");
-    const p = { id: uid("p_"), name, price, desc: clean(body.desc, 300), photo: body.photo || "", available: body.available !== false, emoji: clean(body.emoji, 4) || "🛍️" };
+    const ps = planState(store);
     store.products = store.products || [];
-    if (store.products.length >= 200) return err("وصلت حد المنتجات");
+    if (body.available !== false && ps.cap !== null && activeProducts(store).length >= ps.cap)
+      return err("وصلتِ حد باقتك (" + ps.cap + " منتجات نشطة في " + ps.label + "). رقّي اشتراكك من تبويب «الاشتراك» لعرض منتجات أكثر، أو أخفي منتجًا أولًا.", 403);
+    const wantFeatured = !!body.featured;
+    if (wantFeatured && store.products.filter(x => x.featured).length >= ps.featuredAllowance)
+      return err(ps.featuredAllowance
+        ? "باقتك تسمح بـ" + ps.featuredAllowance + " منتجات مميزة مثبّتة، ألغي تمييز منتج أولًا أو رقّي للذهبية."
+        : "المنتجات المميزة المثبّتة من مزايا الفضية والذهبية، رقّي اشتراكك من تبويب «الاشتراك».", 403);
+    const p = { id: uid("p_"), name, price, desc: clean(body.desc, 300), photo: body.photo || "", available: body.available !== false, emoji: clean(body.emoji, 4) || "🛍️", featured: wantFeatured };
+    if (store.products.length >= 500) return err("وصلت حد المنتجات");
     store.products.push(p);
     await saveStore(env, store);
     return json({ ok: true, product: p, store: publicStore(store) });
@@ -369,7 +595,20 @@ async function handle(env, req) {
       if (body.name !== undefined) p.name = clean(body.name, 100) || p.name;
       if (body.price !== undefined) { const pr = money(body.price); if (!(pr > 0)) return err("اكتب سعرًا صحيحًا"); p.price = pr; }
       if (body.desc !== undefined) p.desc = clean(body.desc, 300);
+      if (body.available !== undefined && !!body.available && !p.available) {
+        const ps = planState(store);
+        if (ps.cap !== null && activeProducts(store).length >= ps.cap)
+          return err("وصلتِ حد باقتك (" + ps.cap + " منتجات نشطة في " + ps.label + "). رقّي اشتراكك من تبويب «الاشتراك» لإظهار منتجات أكثر.", 403);
+      }
       if (body.available !== undefined) p.available = !!body.available;
+      if (body.featured !== undefined && !!body.featured && !p.featured) {
+        const ps = planState(store);
+        if (store.products.filter(x => x.featured).length >= ps.featuredAllowance)
+          return err(ps.featuredAllowance
+            ? "باقتك تسمح بـ" + ps.featuredAllowance + " منتجات مميزة مثبّتة، ألغي تمييز منتج أولًا أو رقّي للذهبية."
+            : "المنتجات المميزة المثبّتة من مزايا الفضية والذهبية، رقّي اشتراكك من تبويب «الاشتراك».", 403);
+      }
+      if (body.featured !== undefined) p.featured = !!body.featured;
       if (body.emoji !== undefined) p.emoji = clean(body.emoji, 4) || p.emoji;
       if (body.photo !== undefined) { if (!validImage(body.photo)) return err("الصورة كبيرة"); p.photo = body.photo || ""; }
     }

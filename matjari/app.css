@@ -235,3 +235,29 @@ main{max-width:1060px;margin:auto;padding:18px 16px calc(110px + env(safe-area-i
 .card .trust-stars{color:var(--plum)}
 .card .trust-stars .rate-count{color:var(--muted)}
 .store-head .trust-line{margin-top:14px}
+
+/* v1.0.6 subscriptions */
+.badge-chip.membership.silver{background:linear-gradient(145deg,#e8e8ee,#c9ccd6);color:#3c3f4a;border:0}
+.badge-chip.membership.gold{background:linear-gradient(145deg,#ffd98a,var(--gold));color:var(--plum);border:0}
+.featured-tag{position:absolute;top:10px;inset-inline-end:10px;background:linear-gradient(145deg,#ffd98a,var(--gold));color:var(--plum);padding:1px 12px;border-radius:99px;font-size:13.5px;font-weight:700;z-index:1}
+.unavail.plan-hidden{top:auto;bottom:10px;background:var(--plum)}
+.plan-banner{background:#fff3d6;border:1.5px solid var(--gold);color:#7a5510;border-radius:16px;padding:14px 16px;margin-bottom:16px;font-weight:700}
+.plan-banner.warn{background:#fdeeda}
+.plan-current{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.plan-current>div{flex:1;min-width:220px}
+.plan-current .hint{color:var(--muted)}
+.plans-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin-bottom:14px}
+.plan-card{display:flex;flex-direction:column;gap:6px;text-align:center}
+.plan-card .plan-icon{font-size:40px;line-height:1.3}
+.plan-card h3{margin:0;color:var(--plum)}
+.plan-card .plan-price{font-size:26px;font-weight:700;color:var(--rose-d)}
+.plan-card .plan-price small{font-size:14px;color:var(--muted);font-weight:500}
+.plan-card ul{margin:6px 0 12px;padding-inline-start:20px;text-align:start;color:var(--ink);flex:1}
+.plan-card.current{border-color:var(--rose);box-shadow:0 0 0 3px rgba(196,85,122,.3)}
+.plan-card.gold{border-color:var(--gold);background:linear-gradient(165deg,#fff8ea,#fff)}
+.btn.gold-btn{background:linear-gradient(145deg,#e8b64c,var(--gold));color:var(--plum);box-shadow:0 8px 20px rgba(217,164,65,.4)}
+.plan-trial{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px;border-color:var(--gold)}
+.plan-trial>div{flex:1;min-width:220px}
+.plan-trial .hint{color:var(--muted)}
+.sub-steps{margin:0 0 12px;padding-inline-start:22px;color:var(--ink)}
+.sub-steps li{margin-bottom:6px}
