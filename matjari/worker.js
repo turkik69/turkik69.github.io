@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.0";
+const VERSION = "matjari-v1.0.1";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",

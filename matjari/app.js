@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -30,7 +30,7 @@ function renderTopbar() {
   topbar.innerHTML = `<div class="topbar-in">
     <a class="brand" href="#/"><span class="bicon">🧺</span> متجري</a>
     <nav>
-      <a class="btn small ghost" href="#/s/demo">المتجر التجريبي</a>
+      <a class="btn small ghost hide-sm" href="#/s/demo">المتجر التجريبي</a>
       ${logged
         ? `<a class="btn small primary" href="#/dashboard">لوحة متجري</a>
            <button class="btn small ghost" id="logout-btn">خروج</button>`
