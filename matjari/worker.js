@@ -107,10 +107,14 @@ function visibleProducts(store, ps) {
   return out;
 }
 async function listSubRequests(env) {
+  /* Index key first (KV list is eventually consistent and can lag a
+     just-submitted request); merge with list for older records. */
+  const ids = new Set((await getJSON(env, "subreq-index")) || []);
   const listed = await env.MATJARI.list({ prefix: "subreq:" });
+  for (const k of listed.keys) ids.add(k.name.slice(7));
   const reqs = [];
-  for (const k of listed.keys) {
-    const r = await getJSON(env, k.name);
+  for (const id of ids) {
+    const r = await getJSON(env, "subreq:" + id);
     if (r) reqs.push(r);
   }
   return reqs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
@@ -408,8 +412,10 @@ async function handle(env, req) {
   if (path === "/api/account" && req.method === "DELETE") {
     if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
       return err("كلمة المرور غير صحيحة", 401);
-    for (const r of await listSubRequests(env))
-      if (r.slug === seller.slug) await env.MATJARI.delete("subreq:" + r.id);
+    const myReqs = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
+    for (const r of myReqs) await env.MATJARI.delete("subreq:" + r.id);
+    const idx = (await getJSON(env, "subreq-index")) || [];
+    await putJSON(env, "subreq-index", idx.filter(id => !myReqs.some(r => r.id === id)));
     await env.MATJARI.delete("msgs:" + seller.slug);
     const log = (await getJSON(env, "subaudit")) || [];
     await putJSON(env, "subaudit", log.map(e =>
@@ -482,6 +488,9 @@ async function handle(env, req) {
       decidedAt: null, decidedBy: null, planSince: null, planExpiresAt: null,
     };
     await putJSON(env, "subreq:" + request.id, request);
+    const index = (await getJSON(env, "subreq-index")) || [];
+    index.unshift(request.id);
+    await putJSON(env, "subreq-index", index.slice(0, 1000));
     await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
       package: pkg, amount: def.price, requestId: request.id });
     const { decidedBy, email, ...safeRequest } = request;
