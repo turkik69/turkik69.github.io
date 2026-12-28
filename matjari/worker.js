@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.1";
+const VERSION = "matjari-v1.0.4";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -24,11 +24,22 @@ function clean(s, max = 200) { return String(s ?? "").trim().slice(0, max); }
 function money(n) { return Math.round((Number(n) || 0) * 1000) / 1000; }
 function validSlug(s) { return /^[a-z0-9][a-z0-9-]{2,29}$/.test(s) && !["demo","api","admin","login","register","matjari"].includes(s); }
 function validImage(s) { return !s || (typeof s === "string" && s.startsWith("data:image/") && s.length < 260000); }
+const STORE_CATEGORIES = ["sweets","perfume","fashion","coffee","natural","gifts","kids","beauty","other"];
+function validCategory(s) { return STORE_CATEGORIES.includes(s) ? s : ""; }
+function validCover(s) {
+  if (!s) return true;
+  if (typeof s !== "string") return false;
+  if (/^covers\/(sweets|perfume|fashion|coffee|natural|gifts|kids|beauty)-[ab]\.webp$/.test(s)) return true;
+  return validImage(s);
+}
+function defaultCover(category) {
+  return STORE_CATEGORIES.includes(category) && category !== "other" ? "covers/" + category + "-a.webp" : "";
+}
 
 const DEMO_STORE = {
   slug: "demo", name: "متجر تجريبي — حلويات البيت", owner: "demo", demo: true,
   whatsapp: "", wilayat: "مسقط", deliveryNote: "توصيل داخل مسقط خلال يومين (تجريبي)",
-  deliveryFee: 1.5, vatEnabled: false, logo: "", tagline: "منتجات تجريبية للتجربة فقط — ليست للبيع الحقيقي",
+  deliveryFee: 1.5, vatEnabled: false, logo: "", category: "sweets", cover: "covers/sweets-a.webp", tagline: "منتجات تجريبية للتجربة فقط — ليست للبيع الحقيقي",
   createdAt: "2026-12-28T00:00:00.000Z",
 };
 const DEMO_PRODUCTS = [
@@ -163,6 +174,8 @@ async function handle(env, req) {
       wilayat: clean(body.wilayat, 60), deliveryNote: clean(body.deliveryNote, 200),
       deliveryFee: money(body.deliveryFee), vatEnabled: !!body.vatEnabled,
       logo: validImage(body.logo) ? (body.logo || "") : "", tagline: clean(body.tagline, 140),
+      category: validCategory(body.category),
+      cover: validCover(body.cover) && body.cover ? body.cover : defaultCover(validCategory(body.category)),
       products: [], createdAt: new Date().toISOString(),
     };
     await putJSON(env, "seller:" + email, seller);
@@ -190,6 +203,15 @@ async function handle(env, req) {
   const store = await loadStore(env, seller.slug);
   if (!store) return err("المتجر غير موجود", 404);
 
+  if (path === "/api/account" && req.method === "DELETE") {
+    if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+      return err("كلمة المرور غير صحيحة", 401);
+    await env.MATJARI.delete("store:" + seller.slug);
+    await env.MATJARI.delete("orders:" + seller.slug);
+    await env.MATJARI.delete("seller:" + seller.email);
+    await env.MATJARI.delete("session:" + await sha256hex(seller.token));
+    return json({ ok: true, deleted: true });
+  }
   if (path === "/api/me" && req.method === "GET") {
     const orders = (await getJSON(env, "orders:" + seller.slug)) || [];
     return json({ ok: true, email: seller.email, store: publicStore(store), orders });
@@ -207,6 +229,8 @@ async function handle(env, req) {
     if (body.deliveryFee !== undefined) store.deliveryFee = money(body.deliveryFee);
     if (body.vatEnabled !== undefined) store.vatEnabled = !!body.vatEnabled;
     if (body.logo !== undefined) { if (!validImage(body.logo)) return err("الصورة كبيرة، جرّب صورة أصغر"); store.logo = body.logo || ""; }
+    if (body.category !== undefined) store.category = validCategory(body.category);
+    if (body.cover !== undefined) { if (!validCover(body.cover)) return err("صورة الغلاف كبيرة، جرّبي صورة أصغر"); store.cover = body.cover || ""; }
     await saveStore(env, store);
     return json({ ok: true, store: publicStore(store) });
   }

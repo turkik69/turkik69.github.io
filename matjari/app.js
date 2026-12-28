@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.3";
+const VERSION = "1.0.4";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -42,7 +42,8 @@ function renderTopbar() {
 }
 function footer() {
   return `<div class="footer">متجري — صفحة متجر عربية للأسر المنتجة في عُمان 🇴🇲<br>
-  للدعم: <a href="mailto:support@byyassmin.com">support@byyassmin.com</a> · النسخة ${VERSION}</div>`;
+  للدعم: <a href="mailto:support@byyassmin.com">support@byyassmin.com</a> · النسخة ${VERSION}<br>
+  <a href="privacy.html">سياسة الخصوصية</a> · <a href="terms.html">شروط الاستخدام</a></div>`;
 }
 function openModal(html) {
   modalRoot.innerHTML = `<div class="modal-bg" id="modal-bg"><div class="modal" role="dialog" aria-modal="true">
@@ -59,6 +60,84 @@ function compressImage(file, maxPx, cb) {
     c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
     c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
     cb(c.toDataURL("image/jpeg", 0.82));
+    URL.revokeObjectURL(img.src);
+  };
+  img.onerror = () => toast("تعذّرت قراءة الصورة", true);
+  img.src = URL.createObjectURL(file);
+}
+
+const isCutoutPhoto = s => !!(window.MatjariBg && MatjariBg.isCutout(s));
+const cutoutClass = s => isCutoutPhoto(s) ? ' class="cutout"' : "";
+const STORE_CATEGORIES = [
+  ["sweets", "🍪 حلويات ومخبوزات"], ["perfume", "🪔 عطور وبخور"],
+  ["fashion", "🧕 عبايات وأزياء"], ["coffee", "☕ قهوة وضيافة"],
+  ["natural", "🍯 منتجات طبيعية وعسل"], ["gifts", "🎁 هدايا وتوزيعات"],
+  ["kids", "🧸 أطفال"], ["beauty", "🌸 جمال وعناية"], ["other", "🧺 أخرى"],
+];
+const categoryLabel = id => (STORE_CATEGORIES.find(c => c[0] === id) || [])[1] || "";
+const coverOf = store => store.cover || (store.demo ? "covers/sweets-a.webp" : "");
+const isPresetCover = c => !!c && c.startsWith("covers/");
+let coversDataPromise = null;
+function loadCoversData() {
+  if (window.MATJARI_COVERS) return Promise.resolve(window.MATJARI_COVERS);
+  if (!coversDataPromise) coversDataPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement("script");
+    sc.src = "covers-data.js?v=" + VERSION;
+    sc.onload = () => resolve(window.MATJARI_COVERS || {});
+    sc.onerror = reject;
+    document.head.appendChild(sc);
+  });
+  return coversDataPromise;
+}
+async function hydrateCovers() {
+  const heads = document.querySelectorAll("[data-cover-preset]");
+  const imgs = document.querySelectorAll("[data-cover-img]");
+  if (!heads.length && !imgs.length) return;
+  try {
+    const data = await loadCoversData();
+    heads.forEach(el => {
+      const url = data[el.dataset.coverPreset];
+      if (url) el.style.backgroundImage =
+        `linear-gradient(155deg,rgba(64,35,58,.82),rgba(166,61,99,.60)),url('${url}')`;
+    });
+    imgs.forEach(el => { const url = data[el.dataset.coverImg]; if (url) el.src = url; });
+  } catch { /* keep plum gradient / sand placeholders */ }
+}
+function storeHeadHTML(store, compact) {
+  const cover = coverOf(store);
+  const preset = isPresetCover(cover);
+  const bg = cover && !preset
+    ? `background-image:linear-gradient(155deg,rgba(64,35,58,.82),rgba(166,61,99,.60)),url('${cover}');`
+    : "";
+  const presetAttr = preset ? ` data-cover-preset="${cover.slice(7, -5)}"` : "";
+  return `<section class="store-head${cover ? " has-cover" : ""}"${presetAttr} style="${compact ? "padding:20px 24px;" : ""}${bg}">
+      ${store.logo ? `<img class="logo${isCutoutPhoto(store.logo) ? " cutout" : ""}" src="${store.logo}" alt="شعار المتجر">` : `<div class="logo">🧺</div>`}
+      <h1>${esc(store.name)}</h1>
+      ${store.tagline ? `<p class="tag">${esc(store.tagline)}</p>` : ""}
+      <div class="chips">
+        ${store.demo ? `<span class="chip demo">متجر تجريبي — منتجات عيّنة</span>` : ""}
+        ${store.category ? `<span class="chip">${esc(categoryLabel(store.category))}</span>` : ""}
+        ${store.wilayat ? `<span class="chip">📍 ${esc(store.wilayat)}</span>` : ""}
+        ${store.deliveryNote ? `<span class="chip">🚚 ${esc(store.deliveryNote)}</span>` : ""}
+        ${store.deliveryFee ? `<span class="chip">رسوم التوصيل ${omr(store.deliveryFee)}</span>` : ""}
+      </div>
+    </section>`;
+}
+function compressCover(file, cb) {
+  const img = new Image();
+  img.onload = () => {
+    const targetRatio = 16 / 9;
+    let sw = img.width, sh = img.height, sx = 0, sy = 0;
+    if (sw / sh > targetRatio) { const w = sh * targetRatio; sx = (sw - w) / 2; sw = w; }
+    else { const h = sw / targetRatio; sy = (sh - h) / 2; sh = h; }
+    for (const [w, q] of [[1100, .82], [960, .78], [800, .72], [640, .66]]) {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = Math.round(w / targetRatio);
+      c.getContext("2d").drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+      const url = c.toDataURL("image/jpeg", q);
+      if (url.length < 240000) { cb(url); URL.revokeObjectURL(img.src); return; }
+    }
+    toast("صورة الغلاف كبيرة، جرّبي صورة أصغر", true);
     URL.revokeObjectURL(img.src);
   };
   img.onerror = () => toast("تعذّرت قراءة الصورة", true);
@@ -109,7 +188,7 @@ async function viewHome() {
 function productCard(p, cart) {
   const inCart = cart ? (cart[p.id] || 0) : 0;
   return `<article class="product">
-    <div class="ph">${p.photo ? `<img src="${p.photo}" alt="${esc(p.name)}">` : esc(p.emoji || "🛍️")}
+    <div class="ph">${p.photo ? `<img${cutoutClass(p.photo)} src="${p.photo}" alt="${esc(p.name)}">` : esc(p.emoji || "🛍️")}
       ${p.available ? "" : `<span class="unavail">غير متاح حاليًا</span>`}</div>
     <div class="body">
       <h3>${esc(p.name)}</h3>
@@ -148,26 +227,18 @@ async function viewStore(slug) {
 
   function draw() {
     app.innerHTML = `
-    <section class="store-head">
-      ${store.logo ? `<img class="logo" src="${store.logo}" alt="شعار المتجر">` : `<div class="logo">🧺</div>`}
-      <h1>${esc(store.name)}</h1>
-      ${store.tagline ? `<p class="tag">${esc(store.tagline)}</p>` : ""}
-      <div class="chips">
-        ${store.demo ? `<span class="chip demo">متجر تجريبي — منتجات عيّنة</span>` : ""}
-        ${store.wilayat ? `<span class="chip">📍 ${esc(store.wilayat)}</span>` : ""}
-        ${store.deliveryNote ? `<span class="chip">🚚 ${esc(store.deliveryNote)}</span>` : ""}
-        ${store.deliveryFee ? `<span class="chip">رسوم التوصيل ${omr(store.deliveryFee)}</span>` : ""}
-      </div>
-    </section>
+    ${storeHeadHTML(store)}
     <h2 class="section-title">المنتجات</h2>
     ${store.products.length
       ? `<div class="grid">${store.products.map(p => productCard(p, cart)).join("")}</div>`
       : `<div class="empty"><div class="eic">🧺</div><p>لا منتجات بعد في هذا المتجر.</p></div>`}
     ${footer()}
+    <p style="text-align:center"><a href="mailto:support@byyassmin.com?subject=${encodeURIComponent("الإبلاغ عن متجر: " + store.slug)}" style="color:var(--muted);font-size:14px">الإبلاغ عن هذا المتجر</a></p>
     ${cartCount() ? `<div class="cartbar"><div class="in">
         <span>🧺 ${cartCount()} منتج</span><span class="tot">${omr(cartTotal())}</span>
         <button class="btn primary" id="checkout-btn">إتمام الطلب ←</button>
       </div></div>` : ""}`;
+    hydrateCovers();
     app.querySelectorAll("[data-inc]").forEach(b => b.onclick = () => { cart[b.dataset.inc] = (cart[b.dataset.inc] || 0) + 1; saveCart(); draw(); });
     app.querySelectorAll("[data-dec]").forEach(b => b.onclick = () => {
       cart[b.dataset.dec] = (cart[b.dataset.dec] || 0) - 1;
@@ -324,6 +395,10 @@ function viewRegister() {
           <div class="field"><label>رقم واتساب الطلبات *</label><input name="whatsapp" required inputmode="tel" placeholder="9XXXXXXX"></div>
           <div class="field"><label>الولاية</label><input name="wilayat" placeholder="مثال: السيب"></div>
         </div>
+        <div class="field"><label>نوع متجرك / ماذا تقدمين؟</label>
+          <select name="category"><option value="">اختري نوع متجرك (اختياري)</option>
+          ${STORE_CATEGORIES.map(([id, label]) => `<option value="${id}">${label}</option>`).join("")}</select>
+          <div class="hint">نجهّز لك غلافًا جاهزًا يناسب نوع متجرك، وتقدرين تغييره أو رفع صورتك الخاصة من الإعدادات.</div></div>
         <div class="row2">
           <div class="field"><label>رسوم التوصيل (ر.ع)</label><input name="deliveryFee" type="number" step="0.001" min="0" value="1"></div>
           <div class="field"><label>وصف قصير للمتجر</label><input name="tagline" placeholder="حلويات منزلية تُصنع عند الطلب"></div>
@@ -342,7 +417,7 @@ function viewRegister() {
       const res = await api("/api/register", { method: "POST", body: {
         storeName: fd.get("storeName"), slug: fd.get("slug"), whatsapp: fd.get("whatsapp"),
         wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"), tagline: fd.get("tagline"),
-        email: fd.get("email"), password: fd.get("password"),
+        email: fd.get("email"), password: fd.get("password"), category: fd.get("category"),
       }});
       localStorage.setItem("matjari_token", res.token);
       renderTopbar(); toast("مبارك! متجرك جاهز، أضيفي أول منتج 🌸"); location.hash = "#/dashboard";
@@ -392,7 +467,7 @@ async function viewDashboard(tab = "overview") {
       <div style="height:14px"></div>
       ${store.products.length
         ? `<div class="grid">${store.products.map(p => `<article class="product">
-            <div class="ph">${p.photo ? `<img src="${p.photo}" alt="">` : esc(p.emoji || "🛍️")}
+            <div class="ph">${p.photo ? `<img${cutoutClass(p.photo)} src="${p.photo}" alt="">` : esc(p.emoji || "🛍️")}
             ${p.available ? "" : `<span class="unavail">غير متاح</span>`}</div>
             <div class="body"><h3>${esc(p.name)}</h3><p class="desc">${esc(p.desc || "")}</p>
             <span class="price">${omr(p.price)}</span>
@@ -438,28 +513,46 @@ async function viewDashboard(tab = "overview") {
       <form class="form card" id="settings-form" style="padding:22px">
         <div class="field"><label>اسم المتجر</label><input name="name" value="${esc(store.name)}" required></div>
         <div class="field"><label>وصف قصير</label><input name="tagline" value="${esc(store.tagline || "")}"></div>
+        <div class="field"><label>نوع متجرك / ماذا تقدمين؟</label>
+          <select name="category" id="category-select"><option value="">بدون تصنيف</option>
+          ${STORE_CATEGORIES.map(([id, label]) => `<option value="${id}" ${store.category === id ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+        <div class="field"><label>صورة متجرك (الغلاف)</label>
+          <div id="cover-preview"></div>
+          <p class="hint">ارفعي صورة شخصية لمتجرك، أو اختاري غلافًا جاهزًا حسب نوع متجرك. المعاينة فوق كما تراها الزبونة بالضبط.</p>
+          <input type="file" id="cover-file" accept="image/*">
+          <div id="cover-gallery" style="margin-top:12px"></div>
+          <button type="button" class="btn small ghost" id="cover-remove" style="margin-top:10px">إزالة الغلاف</button>
+        </div>
         <div style="display:flex;gap:14px;align-items:center">
-          ${store.logo ? `<img src="${store.logo}" style="width:72px;height:72px;border-radius:18px;object-fit:cover">` : `<div style="width:72px;height:72px;border-radius:18px;background:var(--sand);display:grid;place-items:center;font-size:34px">🧺</div>`}
-          <div class="field" style="flex:1"><label>شعار المتجر (صورة)</label><input type="file" id="logo-file" accept="image/*"></div>
+          <div id="logo-prev">${store.logo ? `<img${cutoutClass(store.logo)} src="${store.logo}" style="width:72px;height:72px;border-radius:18px;object-fit:${isCutoutPhoto(store.logo) ? "contain" : "cover"};background:var(--sand)">` : `<div style="width:72px;height:72px;border-radius:18px;background:var(--sand);display:grid;place-items:center;font-size:34px">🧺</div>`}</div>
+          <div class="field" style="flex:1"><label>شعار المتجر (صورة)</label><input type="file" id="logo-file" accept="image/*">
+          <div class="hint">عند اختيار صورة يمكنك تفريغ خلفيتها على جهازك وعرض الشعار نظيفًا.</div>
+          <div id="logo-bg-btn"></div></div>
         </div>
         <div class="row2">
           <div class="field"><label>رقم واتساب الطلبات</label><input name="whatsapp" inputmode="tel" value="${esc(store.whatsapp)}" required></div>
           <div class="field"><label>الولاية</label><input name="wilayat" value="${esc(store.wilayat || "")}"></div>
         </div>
+        <div class="field"><label>نوع متجرك / ماذا تقدمين؟</label>
+          <select name="category"><option value="">اختري نوع متجرك (اختياري)</option>
+          ${STORE_CATEGORIES.map(([id, label]) => `<option value="${id}">${label}</option>`).join("")}</select>
+          <div class="hint">نجهّز لك غلافًا جاهزًا يناسب نوع متجرك، وتقدرين تغييره أو رفع صورتك الخاصة من الإعدادات.</div></div>
         <div class="row2">
           <div class="field"><label>رسوم التوصيل (ر.ع)</label><input name="deliveryFee" type="number" step="0.001" min="0" value="${store.deliveryFee || 0}"></div>
           <div class="field"><label>ملاحظة التوصيل</label><input name="deliveryNote" value="${esc(store.deliveryNote || "")}" placeholder="توصيل خلال يومين داخل الولاية"></div>
         </div>
         <label class="switch"><input type="checkbox" name="vatEnabled" ${store.vatEnabled ? "checked" : ""}> إضافة ضريبة القيمة المضافة ٥٪ (للمسجلين فقط)</label>
         <button class="btn primary" type="submit">حفظ الإعدادات</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn small ghost" id="export-data">⬇️ تنزيل بيانات متجري وطلباتي</button>
+          <button type="button" class="btn small danger" id="delete-account">حذف حسابي ومتجري نهائيًا</button>
+        </div>
         <p class="hint" style="color:var(--muted);margin:0">رابط متجرك ثابت: ${esc(storeUrl(store.slug))}</p>
       </form>`;
   }
   app.innerHTML = `
-    <section class="store-head" style="padding:20px 24px">
-      <h1 style="margin:0;font-size:26px">🧺 ${esc(store.name)}</h1>
-      <p class="tag">${esc(me.email)} · <a href="#/s/${esc(store.slug)}" style="color:#ffd98a">معاينة متجرك كما تراه الزبونة ←</a></p>
-    </section>
+    ${storeHeadHTML(store, true)}
+    <p style="color:var(--muted);margin:8px 2px 0">${esc(me.email)} · <a href="#/s/${esc(store.slug)}">معاينة متجرك كما تراه الزبونة ←</a></p>
     <div style="height:14px"></div>
     <div class="tabs">${tabs.map(([k,v]) => `<button data-tab="${k}" class="${tab===k?"on":""}">${v}</button>`).join("")}</div>
     ${body}
@@ -505,10 +598,75 @@ async function viewDashboard(tab = "overview") {
     app.querySelectorAll("[data-invoice]").forEach(b => b.onclick = () =>
       showInvoice(store, orders.find(x => x.id === b.dataset.invoice)));
   }
+  hydrateCovers();
   if (tab === "settings") {
     let logoData;
-    document.getElementById("logo-file").onchange = e => {
-      if (e.target.files[0]) compressImage(e.target.files[0], 420, d => { logoData = d; toast("جهز الشعار، اضغطي حفظ"); });
+    let coverData = store.cover || "";
+    const drawCover = () => {
+      const previewStore = { ...store, cover: coverData,
+        category: document.getElementById("category-select")?.value || store.category };
+      document.getElementById("cover-preview").innerHTML = storeHeadHTML(previewStore);
+      const cat = previewStore.category;
+      const ordered = [...STORE_CATEGORIES.filter(c => c[0] !== "other")]
+        .sort((a, b) => (b[0] === cat) - (a[0] === cat));
+      document.getElementById("cover-gallery").innerHTML =
+        ordered.map(([id, label]) => `
+          <p class="hint" style="font-weight:700;color:var(--plum);margin:10px 0 6px">${label}${id === cat ? " — مقترح لمتجرك ⭐" : ""}</p>
+          <div class="cover-gallery">${["a", "b"].map(v => {
+            const path = `covers/${id}-${v}.webp`;
+            return `<button type="button" data-cover="${path}" class="${coverData === path ? "on" : ""}" aria-label="غلاف ${label} ${v === "a" ? "١" : "٢"}">
+              <img loading="lazy" data-cover-img="${id}-${v}" alt="">${coverData === path ? `<span class="cover-check">✓</span>` : ""}</button>`;
+          }).join("")}</div>`).join("");
+      document.querySelectorAll("[data-cover]").forEach(b => b.onclick = () => {
+        coverData = b.dataset.cover; drawCover();
+        toast("اخترت الغلاف، اضغطي حفظ الإعدادات 🌸");
+      });
+      hydrateCovers();
+    };
+    drawCover();
+    document.getElementById("category-select").onchange = drawCover;
+    document.getElementById("cover-file").onchange = e => {
+      const file = e.target.files[0]; e.target.value = "";
+      if (file) compressCover(file, d => { coverData = d; drawCover(); toast("جهز غلافك الشخصي، اضغطي حفظ 🌸"); });
+    };
+    document.getElementById("cover-remove").onclick = () => { coverData = ""; drawCover(); };
+    document.getElementById("export-data").onclick = () => {
+      const blob = new Blob([JSON.stringify({ store, orders }, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = "matjari-" + store.slug + ".json"; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+    document.getElementById("delete-account").onclick = async () => {
+      if (!confirm("حذف حسابك ومتجرك وطلباتك نهائيًا؟ لا يمكن التراجع.")) return;
+      const password = prompt("أكّدي بكلمة المرور:");
+      if (!password) return;
+      try {
+        await api("/api/account", { method: "DELETE", body: { password } });
+        localStorage.removeItem("matjari_token"); renderTopbar();
+        toast("حُذف حسابك ومتجرك"); location.hash = "#/";
+      } catch (err) { toast(err.message, true); }
+    };
+    const drawLogoPrev = d => {
+      document.getElementById("logo-prev").innerHTML =
+        `<img${cutoutClass(d)} src="${d}" style="width:72px;height:72px;border-radius:18px;object-fit:${isCutoutPhoto(d) ? "contain" : "cover"};background:var(--sand)">`;
+      const btnBox = document.getElementById("logo-bg-btn");
+      btnBox.innerHTML = isCutoutPhoto(d) ? "" :
+        `<button type="button" class="btn small ghost" id="logo-bg-remove" style="margin-top:8px">✨ تفريغ خلفية الشعار</button>`;
+      const b = document.getElementById("logo-bg-remove");
+      if (b) b.onclick = async () => {
+        const blob = await (await fetch(d)).blob();
+        const choice = await MatjariBg.ask(blob, { kind: "logo" });
+        if (choice.action === "clean") { logoData = choice.dataUrl; drawLogoPrev(logoData); toast("فُرّغت خلفية الشعار، اضغطي حفظ 🌸"); }
+      };
+    };
+    if (store.logo) drawLogoPrev(store.logo);
+    document.getElementById("logo-file").onchange = async e => {
+      const file = e.target.files[0]; e.target.value = "";
+      if (!file) return;
+      const choice = await MatjariBg.ask(file, { kind: "logo" });
+      if (choice.action === "skip") return;
+      if (choice.action === "clean") { logoData = choice.dataUrl; drawLogoPrev(logoData); toast("جهز الشعار النظيف، اضغطي حفظ 🌸"); }
+      else compressImage(file, 420, d => { logoData = d; drawLogoPrev(d); toast("جهز الشعار، اضغطي حفظ"); });
     };
     document.getElementById("settings-form").onsubmit = async e => {
       e.preventDefault();
@@ -519,6 +677,7 @@ async function viewDashboard(tab = "overview") {
           wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"),
           deliveryNote: fd.get("deliveryNote"), vatEnabled: !!fd.get("vatEnabled"),
           ...(logoData !== undefined ? { logo: logoData } : {}),
+          category: fd.get("category"), cover: coverData,
         }});
         toast("حُفظت إعدادات متجرك 🌸"); viewDashboard("settings");
       } catch (err) { toast(err.message, true); }
@@ -536,16 +695,35 @@ function productForm(store, p) {
       </div>
       <div class="field"><label>وصف قصير</label><textarea name="desc" rows="2" placeholder="المكونات، الحجم، مدة التحضير…">${esc(p?.desc || "")}</textarea></div>
       <div class="field"><label>صورة المنتج</label><input type="file" id="photo-file" accept="image/*">
-        <div class="hint">صورة واضحة على خلفية فاتحة تبيع أكثر. تُضغط تلقائيًا.</div></div>
-      <div id="photo-prev">${photoData ? `<img src="${photoData}" style="width:130px;height:130px;object-fit:cover;border-radius:16px">` : ""}</div>
+        <div class="hint">صورة واضحة تبيع أكثر. عند اختيارها يمكنك تفريغ خلفيتها على جهازك وعرض المنتج نظيفًا، أو تركها كما صُوّرت. تُضغط تلقائيًا.</div></div>
+      <div id="photo-prev"></div>
       <label class="switch"><input type="checkbox" name="available" ${!p || p.available ? "checked" : ""}> متاح للطلب الآن</label>
       <button class="btn primary" type="submit">${p ? "حفظ التعديل" : "إضافة المنتج"}</button>
     </form>`);
-  document.getElementById("photo-file").onchange = e => {
-    if (e.target.files[0]) compressImage(e.target.files[0], 760, d => {
-      photoData = d;
-      document.getElementById("photo-prev").innerHTML = `<img src="${d}" style="width:130px;height:130px;object-fit:cover;border-radius:16px">`;
-    });
+  const drawPhotoPrev = () => {
+    const box = document.getElementById("photo-prev");
+    if (!box) return;
+    box.innerHTML = photoData
+      ? `<div class="photo-prev-box"><img${cutoutClass(photoData)} src="${photoData}" alt="صورة المنتج"></div>
+         ${isCutoutPhoto(photoData)
+           ? `<p class="hint" style="color:var(--ok);font-weight:700">✨ صورة مفرّغة الخلفية، ستظهر نظيفة على بطاقة المنتج</p>`
+           : `<button type="button" class="btn small ghost" id="photo-bg-remove" style="margin-top:8px">✨ تفريغ خلفية هذه الصورة</button>`}`
+      : "";
+    const b = document.getElementById("photo-bg-remove");
+    if (b) b.onclick = async () => {
+      const blob = await (await fetch(photoData)).blob();
+      const choice = await MatjariBg.ask(blob, { kind: "product" });
+      if (choice.action === "clean") { photoData = choice.dataUrl; drawPhotoPrev(); toast("فُرّغت خلفية الصورة 🌸"); }
+    };
+  };
+  drawPhotoPrev();
+  document.getElementById("photo-file").onchange = async e => {
+    const file = e.target.files[0]; e.target.value = "";
+    if (!file) return;
+    const choice = await MatjariBg.ask(file, { kind: "product" });
+    if (choice.action === "skip") return; /* keep whatever photo was there */
+    if (choice.action === "clean") { photoData = choice.dataUrl; drawPhotoPrev(); }
+    else compressImage(file, 760, d => { photoData = d; drawPhotoPrev(); });
   };
   document.getElementById("product-form").onsubmit = async e => {
     e.preventDefault();
