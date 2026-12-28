@@ -327,16 +327,20 @@ async function notifyAccount(env, email, ev) {
   } catch (e) { console.error("notify failed", ev && ev.kind); return { sent: 0, deduped: false }; }
 }
 async function adminEmails(env) {
-  let idx = (await getJSON(env, "admin-emails")) || [];
-  if (!idx.length) {
-    const listed = await env.MATJARI.list({ prefix: "seller:" });
-    for (const k of listed.keys.slice(0, 200)) {
+  const idx = new Set((await getJSON(env, "admin-emails")) || []);
+  /* Merge a seller scan while the platform is small so an admin granted
+     outside the app (the first admin) is never missed because the index
+     was seeded with someone else; beyond that the index is authoritative
+     (promote/delete maintain it). */
+  const listed = await env.MATJARI.list({ prefix: "seller:" });
+  if (listed.keys.length <= 200) {
+    for (const k of listed.keys) {
       const s = await getJSON(env, k.name);
-      if (s && s.role === "admin") idx.push(s.email);
+      if (s && s.role === "admin") idx.add(s.email);
     }
-    if (idx.length) await putJSON(env, "admin-emails", idx);
+    await putJSON(env, "admin-emails", [...idx]);
   }
-  return idx;
+  return [...idx];
 }
 async function notifyAdmins(env, ev, exceptEmail) {
   const emails = await adminEmails(env);
@@ -856,7 +860,11 @@ async function handle(env, req) {
     }
     m = path.match(/^\/api\/admin\/subscriptions\/([\w-]+)\/decision$/);
     if (m && req.method === "POST") {
-      const request = await getJSON(env, "subreq:" + m[1]);
+      let request = await getJSON(env, "subreq:" + m[1]);
+      if (!request) { /* KV eventual consistency right after submission */
+        await new Promise(r => setTimeout(r, 700));
+        request = await getJSON(env, "subreq:" + m[1]);
+      }
       if (!request) return err("طلب الاشتراك غير موجود", 404);
       if (request.status !== "pending") return err("هذا الطلب حُسم من قبل", 409);
       const decision = body.decision;
