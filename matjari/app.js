@@ -1,0 +1,582 @@
+"use strict";
+const API = "https://matjari-api.turki-k69.workers.dev";
+const VERSION = "1.0.0";
+const app = document.getElementById("app");
+const topbar = document.getElementById("topbar");
+const modalRoot = document.getElementById("modal-root");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const omr = n => (Number(n)||0).toFixed(3) + " ر.ع";
+const token = () => localStorage.getItem("matjari_token") || "";
+let toastTimer;
+function toast(msg, isErr) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.className = "show" + (isErr ? " err" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "", 3400);
+}
+async function api(path, opts = {}) {
+  const r = await fetch(API + path, {
+    method: opts.method || "GET",
+    headers: { "Content-Type": "application/json", ...(token() ? { Authorization: "Bearer " + token() } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (!r.ok || data.ok === false) throw new Error(data.error || "حدث خطأ، حاول مرة أخرى");
+  return data;
+}
+function storeUrl(slug) { return location.origin + location.pathname + "#/s/" + slug; }
+function renderTopbar() {
+  const logged = !!token();
+  topbar.innerHTML = `<div class="topbar-in">
+    <a class="brand" href="#/"><span class="bicon">🧺</span> متجري</a>
+    <nav>
+      <a class="btn small ghost" href="#/s/demo">المتجر التجريبي</a>
+      ${logged
+        ? `<a class="btn small primary" href="#/dashboard">لوحة متجري</a>
+           <button class="btn small ghost" id="logout-btn">خروج</button>`
+        : `<a class="btn small ghost" href="#/login">دخول البائعة</a>
+           <a class="btn small primary" href="#/register">افتحي متجرك</a>`}
+    </nav></div>`;
+  const lo = document.getElementById("logout-btn");
+  if (lo) lo.onclick = () => { localStorage.removeItem("matjari_token"); toast("تم تسجيل الخروج"); location.hash = "#/"; renderTopbar(); };
+}
+function footer() {
+  return `<div class="footer">متجري — صفحة متجر عربية للأسر المنتجة في عُمان 🇴🇲<br>
+  للدعم: <a href="mailto:support@byyassmin.com">support@byyassmin.com</a> · النسخة ${VERSION}</div>`;
+}
+function openModal(html) {
+  modalRoot.innerHTML = `<div class="modal-bg" id="modal-bg"><div class="modal" role="dialog" aria-modal="true">
+    <button class="x" id="modal-x" aria-label="إغلاق">✕</button>${html}</div></div>`;
+  document.getElementById("modal-x").onclick = closeModal;
+  document.getElementById("modal-bg").addEventListener("click", e => { if (e.target.id === "modal-bg") closeModal(); });
+}
+function closeModal() { modalRoot.innerHTML = ""; }
+function compressImage(file, maxPx, cb) {
+  const img = new Image();
+  img.onload = () => {
+    const scale = Math.min(1, maxPx / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    cb(c.toDataURL("image/jpeg", 0.82));
+    URL.revokeObjectURL(img.src);
+  };
+  img.onerror = () => toast("تعذّرت قراءة الصورة", true);
+  img.src = URL.createObjectURL(file);
+}
+
+/* ---------- Landing ---------- */
+async function viewHome() {
+  app.innerHTML = `
+  <section class="hero">
+    <span class="badge">للأسر المنتجة وأصحاب الأنشطة المنزلية في عُمان</span>
+    <h1>متجرك المنزلي… برابط واحد يصل زبوناتك</h1>
+    <p>صفحة عربية بمنتجاتك وأسعارك بالريال، سلة تصنع طلب واتساب منظمًا بلا حساب للزبونة، وفاتورة عربية بضغطة. بلا إعادة كتابة الأسعار في كل محادثة.</p>
+    <div class="cta">
+      <a class="btn primary" href="#/register">🧺 افتحي متجرك مجانًا</a>
+      <a class="btn ghost" href="#/s/demo">جرّبي المتجر التجريبي</a>
+    </div>
+  </section>
+  <h2 class="section-title">كيف يشتغل؟</h2>
+  <p class="section-sub">ثلاث خطوات، وطلباتك تصل واتساب مرتبة.</p>
+  <div class="steps">
+    <div class="step"><h3>أنشئي متجرك</h3><p>الاسم ورقم الواتساب والولاية، ثم أضيفي منتجاتك بصورها وأسعارها بالريال.</p></div>
+    <div class="step"><h3>شاركي الرابط أو QR</h3><p>انشري رابط متجرك في إنستغرام وحالة الواتساب، أو اطبعي رمز QR على أكياس التغليف.</p></div>
+    <div class="step"><h3>استقبلي طلبًا منظمًا</h3><p>الزبونة تختار وتعبّي اسمها وعنوانها، فيصلك طلب واتساب كامل بالإجمالي، ويُسجَّل عندك مع فاتورة جاهزة.</p></div>
+  </div>
+  <h2 class="section-title">ليش متجري؟</h2>
+  <div class="grid3">
+    <div class="card feat"><div class="fic">🛍️</div><h3>طلب بلا حساب</h3><p>الزبونة تطلب من الرابط مباشرة، بلا تسجيل ولا تطبيق.</p></div>
+    <div class="card feat"><div class="fic">🧾</div><h3>فاتورة عربية</h3><p>فاتورة مرتبة لكل طلب، تُطبع أو تُحفظ PDF وتُشارك.</p></div>
+    <div class="card feat"><div class="fic">📦</div><h3>سجل طلباتك</h3><p>كل طلب محفوظ بحالته: جديد، مؤكد، تم التسليم، ومدفوع أو لا.</p></div>
+    <div class="card feat"><div class="fic">🚚</div><h3>توصيل أو استلام</h3><p>رسوم توصيل وملاحظة ولاية من إعداداتك، تُحسب تلقائيًا في الطلب.</p></div>
+    <div class="card feat"><div class="fic">🔳</div><h3>رمز QR لمتجرك</h3><p>رمز جاهز للطباعة على التغليف أو بطاقة الشكر.</p></div>
+    <div class="card feat"><div class="fic">🇴🇲</div><h3>عربي بالكامل</h3><p>واجهة عربية من اليمين لليسار وأسعار بالريال العُماني.</p></div>
+  </div>
+  <h2 class="section-title">شوفيه بنفسك</h2>
+  <p class="section-sub">متجر تجريبي بمنتجات عيّنة: تصفحي، أضيفي للسلة، واطلبي، وشوفي الفاتورة.</p>
+  <div id="demo-preview" class="loading">جارٍ تحميل المتجر التجريبي…</div>
+  ${footer()}`;
+  try {
+    const { store } = await api("/api/store/demo");
+    document.getElementById("demo-preview").outerHTML =
+      `<div class="grid">${store.products.map(p => productCard(p, null)).join("")}</div>
+       <p style="text-align:center;margin-top:18px"><a class="btn dark" href="#/s/demo">افتحي المتجر التجريبي وجرّبي الطلب ←</a></p>`;
+  } catch {
+    document.getElementById("demo-preview").innerHTML = "تعذّر تحميل العيّنة الآن، لكن المتجر التجريبي يعمل من الرابط أعلاه.";
+  }
+}
+function productCard(p, cart) {
+  const inCart = cart ? (cart[p.id] || 0) : 0;
+  return `<article class="product">
+    <div class="ph">${p.photo ? `<img src="${p.photo}" alt="${esc(p.name)}">` : esc(p.emoji || "🛍️")}
+      ${p.available ? "" : `<span class="unavail">غير متاح حاليًا</span>`}</div>
+    <div class="body">
+      <h3>${esc(p.name)}</h3>
+      <p class="desc">${esc(p.desc || "")}</p>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="price">${omr(p.price)}</span>
+        ${cart ? (p.available
+          ? (inCart
+            ? `<span class="qty" style="margin-inline-start:auto"><button data-dec="${p.id}" aria-label="إنقاص">−</button><b>${inCart}</b><button data-inc="${p.id}" aria-label="زيادة">+</button></span>`
+            : `<button class="btn small primary" style="margin-inline-start:auto" data-inc="${p.id}">أضيفي للسلة 🧺</button>`)
+          : `<span style="margin-inline-start:auto;color:var(--muted)">نفد مؤقتًا</span>`) : ""}
+      </div>
+    </div></article>`;
+}
+
+/* ---------- Storefront + cart + checkout ---------- */
+async function viewStore(slug) {
+  app.innerHTML = `<div class="loading">جارٍ فتح المتجر… 🧺</div>`;
+  let store;
+  try { store = (await api("/api/store/" + slug)).store; }
+  catch (e) {
+    app.innerHTML = `<div class="empty"><div class="eic">🔍</div><h2>المتجر غير موجود</h2>
+      <p>تأكدي من الرابط، أو افتحي متجرك الخاص.</p>
+      <a class="btn primary" href="#/register">افتحي متجرك</a></div>${footer()}`;
+    return;
+  }
+  const cartKey = "matjari_cart_" + slug;
+  let cart = {};
+  try { cart = JSON.parse(localStorage.getItem(cartKey) || "{}"); } catch {}
+  const saveCart = () => localStorage.setItem(cartKey, JSON.stringify(cart));
+  const cartItems = () => Object.entries(cart)
+    .map(([id, qty]) => ({ p: store.products.find(x => x.id === id), qty }))
+    .filter(x => x.p && x.qty > 0);
+  const cartTotal = () => cartItems().reduce((a, x) => a + x.p.price * x.qty, 0);
+  const cartCount = () => cartItems().reduce((a, x) => a + x.qty, 0);
+
+  function draw() {
+    app.innerHTML = `
+    <section class="store-head">
+      ${store.logo ? `<img class="logo" src="${store.logo}" alt="شعار المتجر">` : `<div class="logo">🧺</div>`}
+      <h1>${esc(store.name)}</h1>
+      ${store.tagline ? `<p class="tag">${esc(store.tagline)}</p>` : ""}
+      <div class="chips">
+        ${store.demo ? `<span class="chip demo">متجر تجريبي — منتجات عيّنة</span>` : ""}
+        ${store.wilayat ? `<span class="chip">📍 ${esc(store.wilayat)}</span>` : ""}
+        ${store.deliveryNote ? `<span class="chip">🚚 ${esc(store.deliveryNote)}</span>` : ""}
+        ${store.deliveryFee ? `<span class="chip">رسوم التوصيل ${omr(store.deliveryFee)}</span>` : ""}
+      </div>
+    </section>
+    <h2 class="section-title">المنتجات</h2>
+    ${store.products.length
+      ? `<div class="grid">${store.products.map(p => productCard(p, cart)).join("")}</div>`
+      : `<div class="empty"><div class="eic">🧺</div><p>لا منتجات بعد في هذا المتجر.</p></div>`}
+    ${footer()}
+    ${cartCount() ? `<div class="cartbar"><div class="in">
+        <span>🧺 ${cartCount()} منتج</span><span class="tot">${omr(cartTotal())}</span>
+        <button class="btn primary" id="checkout-btn">إتمام الطلب ←</button>
+      </div></div>` : ""}`;
+    app.querySelectorAll("[data-inc]").forEach(b => b.onclick = () => { cart[b.dataset.inc] = (cart[b.dataset.inc] || 0) + 1; saveCart(); draw(); });
+    app.querySelectorAll("[data-dec]").forEach(b => b.onclick = () => {
+      cart[b.dataset.dec] = (cart[b.dataset.dec] || 0) - 1;
+      if (cart[b.dataset.dec] <= 0) delete cart[b.dataset.dec];
+      saveCart(); draw();
+    });
+    const cb = document.getElementById("checkout-btn");
+    if (cb) cb.onclick = checkout;
+  }
+  function checkout() {
+    const items = cartItems();
+    let fulfil = "delivery";
+    openModal(`<h2>إتمام الطلب من «${esc(store.name)}»</h2>
+      <ul style="margin:0 0 12px;padding-inline-start:20px;color:var(--muted)">
+        ${items.map(x => `<li>${esc(x.p.name)} × ${x.qty} — ${omr(x.p.price * x.qty)}</li>`).join("")}
+      </ul>
+      <form class="form" id="co-form">
+        <div class="field"><label>اسمك *</label><input name="name" required autocomplete="name" placeholder="مثال: مريم البلوشي"></div>
+        <div class="field"><label>رقم هاتفك *</label><input name="phone" required inputmode="tel" autocomplete="tel" placeholder="9XXXXXXX"></div>
+        <div class="seg" id="fulfil-seg">
+          <button type="button" data-f="delivery" class="on">🚚 توصيل${store.deliveryFee ? " (" + omr(store.deliveryFee) + ")" : ""}</button>
+          <button type="button" data-f="pickup">🏠 استلام من المتجر</button>
+        </div>
+        <div class="field" id="addr-field"><label>عنوان التوصيل *</label><input name="address" placeholder="الولاية، الحي، أقرب علامة"></div>
+        <div class="field"><label>ملاحظة (اختياري)</label><textarea name="note" rows="2" placeholder="وقت مناسب، بدون سكر، إهداء…"></textarea></div>
+        <div class="card" style="padding:12px 16px" id="co-total"></div>
+        <button class="btn wa" type="submit" id="co-submit">📲 إرسال الطلب عبر واتساب</button>
+        <p class="hint" style="text-align:center;color:var(--muted);margin:0">بلا حساب وبلا دفع إلكتروني: يصلك تأكيد البائعة على واتساب، والدفع عند الاستلام أو التحويل كما تتفقان.</p>
+      </form>`);
+    const totalBox = document.getElementById("co-total");
+    const drawTotal = () => {
+      const sub = cartTotal();
+      const del = fulfil === "delivery" ? (store.deliveryFee || 0) : 0;
+      const vat = store.vatEnabled ? (sub + del) * 0.05 : 0;
+      totalBox.innerHTML = `المجموع الفرعي: <b>${omr(sub)}</b>${del ? `<br>رسوم التوصيل: <b>${omr(del)}</b>` : ""}${vat ? `<br>ضريبة القيمة المضافة ٥٪: <b>${omr(vat)}</b>` : ""}<br>الإجمالي: <b style="color:var(--rose-d);font-size:19px">${omr(sub + del + vat)}</b>`;
+      document.getElementById("addr-field").style.display = fulfil === "delivery" ? "" : "none";
+    };
+    drawTotal();
+    document.querySelectorAll("#fulfil-seg button").forEach(b => b.onclick = () => {
+      fulfil = b.dataset.f;
+      document.querySelectorAll("#fulfil-seg button").forEach(x => x.classList.toggle("on", x === b));
+      drawTotal();
+    });
+    document.getElementById("co-form").onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const btn = document.getElementById("co-submit");
+      btn.disabled = true; btn.textContent = "جارٍ إرسال الطلب…";
+      try {
+        const res = await api("/api/order/" + slug, { method: "POST", body: {
+          name: fd.get("name"), phone: fd.get("phone"), fulfil,
+          address: fd.get("address") || "", note: fd.get("note") || "",
+          items: items.map(x => ({ id: x.p.id, qty: x.qty })),
+        }});
+        cart = {}; saveCart();
+        orderSuccess(store, res);
+        draw();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false; btn.textContent = "📲 إرسال الطلب عبر واتساب";
+      }
+    };
+  }
+  draw();
+}
+function orderSuccess(store, res) {
+  const o = res.order;
+  openModal(`<h2>✅ تم استلام طلبك ${esc(o.no)}</h2>
+    <p>الإجمالي <b>${omr(o.total)}</b>. ${res.waUrl
+      ? "اضغطي الزر ليصل طلبك إلى واتساب البائعة جاهزًا، ثم أكّدي معها الدفع والتوصيل."
+      : "هذا متجر تجريبي، فلا واتساب حقيقي: هذه هي رسالة الطلب كما ستصل البائعة، والفاتورة جاهزة تحتها."}</p>
+    <div class="wa-preview">${esc(res.waText)}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
+      ${res.waUrl ? `<a class="btn wa" href="${res.waUrl}" target="_blank" rel="noopener">📲 إرسال عبر واتساب</a>` : ""}
+      <button class="btn ghost" id="copy-order">نسخ نص الطلب</button>
+      <button class="btn dark" id="show-invoice">🧾 الفاتورة</button>
+    </div>`);
+  document.getElementById("copy-order").onclick = async () => {
+    try { await navigator.clipboard.writeText(res.waText); toast("نُسخ نص الطلب"); }
+    catch { toast("تعذّر النسخ التلقائي", true); }
+  };
+  document.getElementById("show-invoice").onclick = () => showInvoice(store, o);
+}
+function invoiceHTML(store, o) {
+  const date = new Date(o.at).toLocaleString("ar-OM", { dateStyle: "medium", timeStyle: "short" });
+  return `<div class="invoice" id="invoice-box">
+    <div class="ihead">
+      <div><h2>🧾 فاتورة ${esc(o.no)}</h2><div>${esc(store.name)}${store.wilayat ? " · " + esc(store.wilayat) : ""}</div></div>
+      <div style="text-align:left;color:var(--muted)">${esc(date)}<br>${o.paid ? "✅ مدفوعة" : "غير مدفوعة بعد"}</div>
+    </div>
+    <p style="margin:0 0 10px">الزبونة: <b>${esc(o.name)}</b> · ${esc(o.phone)}<br>
+    ${o.fulfil === "delivery" ? "🚚 توصيل إلى: " + esc(o.address) : "🏠 استلام من المتجر"}
+    ${o.note ? "<br>ملاحظة: " + esc(o.note) : ""}</p>
+    <table><thead><tr><th>المنتج</th><th>السعر</th><th>الكمية</th><th>المجموع</th></tr></thead>
+    <tbody>
+      ${o.items.map(i => `<tr><td>${esc(i.name)}</td><td>${omr(i.price)}</td><td>${i.qty}</td><td>${omr(i.line)}</td></tr>`).join("")}
+      <tr><td colspan="3">المجموع الفرعي</td><td>${omr(o.subtotal)}</td></tr>
+      ${o.delivery ? `<tr><td colspan="3">رسوم التوصيل</td><td>${omr(o.delivery)}</td></tr>` : ""}
+      ${o.vat ? `<tr><td colspan="3">ضريبة القيمة المضافة ٥٪</td><td>${omr(o.vat)}</td></tr>` : ""}
+      <tr class="totrow"><td colspan="3">الإجمالي</td><td>${omr(o.total)}</td></tr>
+    </tbody></table>
+    <div class="ifoot">شكرًا لطلبك من ${esc(store.name)} 🌸 · أُنشئت عبر متجري</div>
+  </div>`;
+}
+function showInvoice(store, o) {
+  openModal(`<h2>فاتورة الطلب ${esc(o.no)}</h2>${invoiceHTML(store, o)}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:16px">
+      <button class="btn primary" onclick="window.print()">🖨️ طباعة / حفظ PDF</button>
+      <button class="btn ghost" id="share-invoice">مشاركة نص الفاتورة</button>
+    </div>`);
+  document.getElementById("share-invoice").onclick = async () => {
+    const text = `فاتورة ${o.no} من ${store.name}\n` +
+      o.items.map(i => `• ${i.name} × ${i.qty} = ${omr(i.line)}`).join("\n") +
+      `\nالإجمالي: ${omr(o.total)}${o.paid ? " (مدفوعة)" : ""}`;
+    if (navigator.share) { try { await navigator.share({ title: "فاتورة " + o.no, text }); } catch {} }
+    else { try { await navigator.clipboard.writeText(text); toast("نُسخ نص الفاتورة"); } catch { toast("تعذّرت المشاركة", true); } }
+  };
+}
+
+/* ---------- Auth ---------- */
+function viewLogin() {
+  app.innerHTML = `<div style="max-width:480px;margin:26px auto">
+    <div class="card" style="padding:26px">
+      <h1 style="margin:0 0 4px;color:var(--plum)">أهلًا بعودتك 🧺</h1>
+      <p style="color:var(--muted);margin:0 0 18px">دخول البائعة إلى لوحة متجرها.</p>
+      <form class="form" id="login-form">
+        <div class="field"><label>البريد الإلكتروني</label><input name="email" type="email" required autocomplete="email"></div>
+        <div class="field"><label>كلمة المرور</label><input name="password" type="password" required autocomplete="current-password"></div>
+        <button class="btn primary" type="submit">دخول</button>
+      </form>
+      <p style="text-align:center">ما عندك متجر بعد؟ <a href="#/register">افتحي متجرك مجانًا</a></p>
+    </div></div>${footer()}`;
+  document.getElementById("login-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api("/api/login", { method: "POST", body: { email: fd.get("email"), password: fd.get("password") } });
+      localStorage.setItem("matjari_token", res.token);
+      renderTopbar(); toast("أهلًا بك في متجرك 🌸"); location.hash = "#/dashboard";
+    } catch (err) { toast(err.message, true); }
+  };
+}
+function viewRegister() {
+  app.innerHTML = `<div style="max-width:560px;margin:26px auto">
+    <div class="card" style="padding:26px">
+      <h1 style="margin:0 0 4px;color:var(--plum)">افتحي متجرك 🧺</h1>
+      <p style="color:var(--muted);margin:0 0 18px">دقيقة واحدة، وتصير عندك صفحة متجر برابط تشاركينه مع زبوناتك.</p>
+      <form class="form" id="reg-form">
+        <div class="field"><label>اسم المتجر *</label><input name="storeName" required placeholder="مثال: مطبخ أم سالم"></div>
+        <div class="field"><label>رابط المتجر بالإنجليزية *</label>
+          <input name="slug" required dir="ltr" style="text-align:left" placeholder="um-salim" pattern="[a-z0-9][a-z0-9-]{2,29}">
+          <div class="hint">أحرف إنجليزية صغيرة وأرقام وشرطة. هذا رابطك الذي تشاركينه.</div></div>
+        <div class="row2">
+          <div class="field"><label>رقم واتساب الطلبات *</label><input name="whatsapp" required inputmode="tel" placeholder="9XXXXXXX"></div>
+          <div class="field"><label>الولاية</label><input name="wilayat" placeholder="مثال: السيب"></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label>رسوم التوصيل (ر.ع)</label><input name="deliveryFee" type="number" step="0.001" min="0" value="1"></div>
+          <div class="field"><label>وصف قصير للمتجر</label><input name="tagline" placeholder="حلويات منزلية تُصنع عند الطلب"></div>
+        </div>
+        <div class="field"><label>البريد الإلكتروني *</label><input name="email" type="email" required autocomplete="email"></div>
+        <div class="field"><label>كلمة المرور *</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
+          <div class="hint">٦ أحرف على الأقل.</div></div>
+        <button class="btn primary" type="submit">إنشاء متجري 🌸</button>
+      </form>
+      <p style="text-align:center">عندك متجر؟ <a href="#/login">سجّلي دخولك</a></p>
+    </div></div>${footer()}`;
+  document.getElementById("reg-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const res = await api("/api/register", { method: "POST", body: {
+        storeName: fd.get("storeName"), slug: fd.get("slug"), whatsapp: fd.get("whatsapp"),
+        wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"), tagline: fd.get("tagline"),
+        email: fd.get("email"), password: fd.get("password"),
+      }});
+      localStorage.setItem("matjari_token", res.token);
+      renderTopbar(); toast("مبارك! متجرك جاهز، أضيفي أول منتج 🌸"); location.hash = "#/dashboard";
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+/* ---------- Dashboard ---------- */
+const STATUS_AR = { new: "جديد", confirmed: "تم التأكيد", delivered: "تم التسليم", cancelled: "ملغي" };
+async function viewDashboard(tab = "overview") {
+  if (!token()) { location.hash = "#/login"; return; }
+  app.innerHTML = `<div class="loading">جارٍ تحميل لوحة متجرك… 🧺</div>`;
+  let me;
+  try { me = await api("/api/me"); }
+  catch (e) {
+    localStorage.removeItem("matjari_token"); renderTopbar();
+    toast("انتهت جلستك، سجّلي دخولك من جديد", true); location.hash = "#/login"; return;
+  }
+  const store = me.store, orders = me.orders || [];
+  const sales = orders.filter(o => o.status !== "cancelled").reduce((a, o) => a + o.total, 0);
+  const newCount = orders.filter(o => o.status === "new").length;
+  const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"]];
+  let body = "";
+  if (tab === "overview") {
+    body = `<div class="stats">
+        <div class="stat"><div class="n">${store.products.length}</div><div class="l">منتج</div></div>
+        <div class="stat"><div class="n">${orders.length}</div><div class="l">طلب</div></div>
+        <div class="stat"><div class="n">${newCount}</div><div class="l">طلب جديد</div></div>
+        <div class="stat"><div class="n">${omr(sales)}</div><div class="l">مبيعات مسجلة</div></div>
+      </div>
+      ${store.products.length === 0 ? `<div class="empty"><div class="eic">🌱</div>
+        <h3>متجرك جاهز، باقي أول منتج</h3><p>أضيفي منتجًا بصورته وسعره، ثم شاركي رابطك.</p>
+        <button class="btn primary" onclick="location.hash='#/dashboard/products'">أضيفي أول منتج</button></div>` : ""}
+      <div class="card" style="margin-top:16px">
+        <h3 style="margin:0 0 8px;color:var(--plum)">رابط متجرك</h3>
+        <div class="linkbox"><span style="flex:1">${esc(storeUrl(store.slug))}</span></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          <button class="btn small primary" id="copy-link">نسخ الرابط</button>
+          <a class="btn small dark" href="#/s/${esc(store.slug)}">معاينة المتجر</a>
+          <button class="btn small ghost" onclick="location.hash='#/dashboard/share'">رمز QR</button>
+        </div>
+      </div>`;
+  } else if (tab === "products") {
+    body = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <h2 class="section-title" style="margin:0">منتجاتك</h2>
+        <button class="btn primary small" id="add-product" style="margin-inline-start:auto">+ منتج جديد</button></div>
+      <div style="height:14px"></div>
+      ${store.products.length
+        ? `<div class="grid">${store.products.map(p => `<article class="product">
+            <div class="ph">${p.photo ? `<img src="${p.photo}" alt="">` : esc(p.emoji || "🛍️")}
+            ${p.available ? "" : `<span class="unavail">غير متاح</span>`}</div>
+            <div class="body"><h3>${esc(p.name)}</h3><p class="desc">${esc(p.desc || "")}</p>
+            <span class="price">${omr(p.price)}</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+              <button class="btn small ghost" data-edit="${p.id}">✏️ تعديل</button>
+              <button class="btn small ghost" data-toggle="${p.id}">${p.available ? "إخفاء مؤقتًا" : "إظهار"}</button>
+              <button class="btn small danger" data-del="${p.id}">حذف</button>
+            </div></div></article>`).join("")}</div>`
+        : `<div class="empty"><div class="eic">🧺</div><p>لا منتجات بعد. أضيفي أول منتج بصورته وسعره.</p></div>`}`;
+  } else if (tab === "orders") {
+    body = `<h2 class="section-title" style="margin-top:0">طلباتك</h2>` + (orders.length
+      ? orders.map(o => `<div class="order">
+          <div class="head"><span class="no">${esc(o.no)}</span>
+            <span class="status st-${o.status}">${STATUS_AR[o.status]}</span>
+            ${o.paid ? `<span class="paid-tag">✅ مدفوع</span>` : ""}
+            <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${new Date(o.at).toLocaleString("ar-OM",{dateStyle:"medium",timeStyle:"short"})}</span></div>
+          <div><b>${esc(o.name)}</b> · ${esc(o.phone)} · ${o.fulfil === "delivery" ? "🚚 " + esc(o.address) : "🏠 استلام"}</div>
+          <ul>${o.items.map(i => `<li>${esc(i.name)} × ${i.qty} — ${omr(i.line)}</li>`).join("")}</ul>
+          ${o.note ? `<div style="color:var(--muted)">ملاحظة: ${esc(o.note)}</div>` : ""}
+          <div>الإجمالي: <b style="color:var(--rose-d)">${omr(o.total)}</b></div>
+          <div class="acts">
+            <select data-status="${o.id}">${Object.entries(STATUS_AR).map(([k,v]) => `<option value="${k}" ${o.status===k?"selected":""}>${v}</option>`).join("")}</select>
+            <button class="btn small ghost" data-paid="${o.id}">${o.paid ? "إلغاء علامة مدفوع" : "تعليم مدفوعًا ✅"}</button>
+            <button class="btn small dark" data-invoice="${o.id}">🧾 الفاتورة</button>
+            <a class="btn small wa" target="_blank" rel="noopener" href="https://wa.me/${String(o.phone).replace(/\D/g,"").replace(/^0+/,"").replace(/^(?!968)/,"968")}">واتساب الزبونة</a>
+          </div></div>`).join("")
+      : `<div class="empty"><div class="eic">📦</div><p>لا طلبات بعد. شاركي رابط متجرك وستصل طلباتك هنا وواتساب.</p></div>`);
+  } else if (tab === "share") {
+    const url = storeUrl(store.slug);
+    body = `<h2 class="section-title" style="margin-top:0">شاركي متجرك</h2>
+      <div class="card qrwrap">
+        <img alt="رمز QR لمتجرك" src="https://api.qrserver.com/v1/create-qr-code/?size=460x460&margin=10&color=40233a&data=${encodeURIComponent(url)}">
+        <p style="color:var(--muted)">اطبعي الرمز على أكياس التغليف وبطاقة الشكر،<br>وامسحيه بالكاميرا لتجربته.</p>
+        <div class="linkbox"><span style="flex:1">${esc(url)}</span></div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px">
+          <button class="btn primary small" id="copy-link">نسخ الرابط</button>
+          <button class="btn dark small" id="share-link">مشاركة الرابط</button>
+          <a class="btn ghost small" target="_blank" rel="noopener" href="https://api.qrserver.com/v1/create-qr-code/?size=800x800&margin=16&color=40233a&data=${encodeURIComponent(url)}">تنزيل QR كبيرًا</a>
+        </div>
+      </div>`;
+  } else if (tab === "settings") {
+    body = `<h2 class="section-title" style="margin-top:0">إعدادات المتجر</h2>
+      <form class="form card" id="settings-form" style="padding:22px">
+        <div class="field"><label>اسم المتجر</label><input name="name" value="${esc(store.name)}" required></div>
+        <div class="field"><label>وصف قصير</label><input name="tagline" value="${esc(store.tagline || "")}"></div>
+        <div style="display:flex;gap:14px;align-items:center">
+          ${store.logo ? `<img src="${store.logo}" style="width:72px;height:72px;border-radius:18px;object-fit:cover">` : `<div style="width:72px;height:72px;border-radius:18px;background:var(--sand);display:grid;place-items:center;font-size:34px">🧺</div>`}
+          <div class="field" style="flex:1"><label>شعار المتجر (صورة)</label><input type="file" id="logo-file" accept="image/*"></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label>رقم واتساب الطلبات</label><input name="whatsapp" inputmode="tel" value="${esc(store.whatsapp)}" required></div>
+          <div class="field"><label>الولاية</label><input name="wilayat" value="${esc(store.wilayat || "")}"></div>
+        </div>
+        <div class="row2">
+          <div class="field"><label>رسوم التوصيل (ر.ع)</label><input name="deliveryFee" type="number" step="0.001" min="0" value="${store.deliveryFee || 0}"></div>
+          <div class="field"><label>ملاحظة التوصيل</label><input name="deliveryNote" value="${esc(store.deliveryNote || "")}" placeholder="توصيل خلال يومين داخل الولاية"></div>
+        </div>
+        <label class="switch"><input type="checkbox" name="vatEnabled" ${store.vatEnabled ? "checked" : ""}> إضافة ضريبة القيمة المضافة ٥٪ (للمسجلين فقط)</label>
+        <button class="btn primary" type="submit">حفظ الإعدادات</button>
+        <p class="hint" style="color:var(--muted);margin:0">رابط متجرك ثابت: ${esc(storeUrl(store.slug))}</p>
+      </form>`;
+  }
+  app.innerHTML = `
+    <section class="store-head" style="padding:20px 24px">
+      <h1 style="margin:0;font-size:26px">🧺 ${esc(store.name)}</h1>
+      <p class="tag">${esc(me.email)} · <a href="#/s/${esc(store.slug)}" style="color:#ffd98a">معاينة متجرك كما تراه الزبونة ←</a></p>
+    </section>
+    <div style="height:14px"></div>
+    <div class="tabs">${tabs.map(([k,v]) => `<button data-tab="${k}" class="${tab===k?"on":""}">${v}</button>`).join("")}</div>
+    ${body}
+    ${footer()}`;
+  app.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { location.hash = "#/dashboard/" + b.dataset.tab; });
+  const copyBtn = document.getElementById("copy-link");
+  if (copyBtn) copyBtn.onclick = async () => {
+    try { await navigator.clipboard.writeText(storeUrl(store.slug)); toast("نُسخ رابط متجرك 🌸"); }
+    catch { toast("انسخي الرابط يدويًا من المربع", true); }
+  };
+  const shareBtn = document.getElementById("share-link");
+  if (shareBtn) shareBtn.onclick = async () => {
+    const url = storeUrl(store.slug);
+    if (navigator.share) { try { await navigator.share({ title: store.name, text: "تسوّقي من متجري «" + store.name + "» 🧺", url }); } catch {} }
+    else { try { await navigator.clipboard.writeText(url); toast("نُسخ الرابط"); } catch { toast("تعذّرت المشاركة", true); } }
+  };
+  if (tab === "products") {
+    document.getElementById("add-product").onclick = () => productForm(store, null);
+    app.querySelectorAll("[data-edit]").forEach(b => b.onclick = () =>
+      productForm(store, store.products.find(p => p.id === b.dataset.edit)));
+    app.querySelectorAll("[data-toggle]").forEach(b => b.onclick = async () => {
+      const p = store.products.find(x => x.id === b.dataset.toggle);
+      try { await api("/api/products/" + p.id, { method: "PUT", body: { available: !p.available } }); viewDashboard("products"); }
+      catch (e) { toast(e.message, true); }
+    });
+    app.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+      const p = store.products.find(x => x.id === b.dataset.del);
+      if (!confirm("حذف «" + p.name + "» نهائيًا؟")) return;
+      try { await api("/api/products/" + p.id, { method: "DELETE" }); toast("حُذف المنتج"); viewDashboard("products"); }
+      catch (e) { toast(e.message, true); }
+    });
+  }
+  if (tab === "orders") {
+    app.querySelectorAll("[data-status]").forEach(sel => sel.onchange = async () => {
+      try { await api("/api/orders/" + sel.dataset.status, { method: "PATCH", body: { status: sel.value } }); toast("حُدّثت حالة الطلب"); viewDashboard("orders"); }
+      catch (e) { toast(e.message, true); }
+    });
+    app.querySelectorAll("[data-paid]").forEach(b => b.onclick = async () => {
+      const o = orders.find(x => x.id === b.dataset.paid);
+      try { await api("/api/orders/" + o.id, { method: "PATCH", body: { paid: !o.paid } }); viewDashboard("orders"); }
+      catch (e) { toast(e.message, true); }
+    });
+    app.querySelectorAll("[data-invoice]").forEach(b => b.onclick = () =>
+      showInvoice(store, orders.find(x => x.id === b.dataset.invoice)));
+  }
+  if (tab === "settings") {
+    let logoData;
+    document.getElementById("logo-file").onchange = e => {
+      if (e.target.files[0]) compressImage(e.target.files[0], 420, d => { logoData = d; toast("جهز الشعار، اضغطي حفظ"); });
+    };
+    document.getElementById("settings-form").onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/api/store", { method: "PUT", body: {
+          name: fd.get("name"), tagline: fd.get("tagline"), whatsapp: fd.get("whatsapp"),
+          wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"),
+          deliveryNote: fd.get("deliveryNote"), vatEnabled: !!fd.get("vatEnabled"),
+          ...(logoData !== undefined ? { logo: logoData } : {}),
+        }});
+        toast("حُفظت إعدادات متجرك 🌸"); viewDashboard("settings");
+      } catch (err) { toast(err.message, true); }
+    };
+  }
+}
+function productForm(store, p) {
+  let photoData = p ? p.photo : "";
+  openModal(`<h2>${p ? "تعديل منتج" : "منتج جديد 🛍️"}</h2>
+    <form class="form" id="product-form">
+      <div class="field"><label>اسم المنتج *</label><input name="name" required value="${esc(p?.name || "")}" placeholder="مثال: علبة معمول تمر ١٢ حبة"></div>
+      <div class="row2">
+        <div class="field"><label>السعر بالريال *</label><input name="price" type="number" step="0.001" min="0.001" required value="${p?.price ?? ""}" placeholder="4.500"></div>
+        <div class="field"><label>رمز تعبيري (إن بلا صورة)</label><input name="emoji" maxlength="4" value="${esc(p?.emoji || "🧺")}"></div>
+      </div>
+      <div class="field"><label>وصف قصير</label><textarea name="desc" rows="2" placeholder="المكونات، الحجم، مدة التحضير…">${esc(p?.desc || "")}</textarea></div>
+      <div class="field"><label>صورة المنتج</label><input type="file" id="photo-file" accept="image/*">
+        <div class="hint">صورة واضحة على خلفية فاتحة تبيع أكثر. تُضغط تلقائيًا.</div></div>
+      <div id="photo-prev">${photoData ? `<img src="${photoData}" style="width:130px;height:130px;object-fit:cover;border-radius:16px">` : ""}</div>
+      <label class="switch"><input type="checkbox" name="available" ${!p || p.available ? "checked" : ""}> متاح للطلب الآن</label>
+      <button class="btn primary" type="submit">${p ? "حفظ التعديل" : "إضافة المنتج"}</button>
+    </form>`);
+  document.getElementById("photo-file").onchange = e => {
+    if (e.target.files[0]) compressImage(e.target.files[0], 760, d => {
+      photoData = d;
+      document.getElementById("photo-prev").innerHTML = `<img src="${d}" style="width:130px;height:130px;object-fit:cover;border-radius:16px">`;
+    });
+  };
+  document.getElementById("product-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const body = { name: fd.get("name"), price: fd.get("price"), emoji: fd.get("emoji"),
+      desc: fd.get("desc"), available: !!fd.get("available"), photo: photoData || "" };
+    try {
+      if (p) await api("/api/products/" + p.id, { method: "PUT", body });
+      else await api("/api/products", { method: "POST", body });
+      closeModal(); toast(p ? "حُفظ التعديل 🌸" : "أُضيف المنتج إلى متجرك 🌸");
+      viewDashboard("products");
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
+/* ---------- Router ---------- */
+function route() {
+  closeModal();
+  const hash = location.hash || "#/";
+  const parts = hash.replace(/^#\//, "").split("/");
+  window.scrollTo(0, 0);
+  if (parts[0] === "" ) viewHome();
+  else if (parts[0] === "s" && parts[1]) viewStore(parts[1]);
+  else if (parts[0] === "login") viewLogin();
+  else if (parts[0] === "register") viewRegister();
+  else if (parts[0] === "dashboard") viewDashboard(parts[1] || "overview");
+  else viewHome();
+}
+window.addEventListener("hashchange", route);
+renderTopbar();
+route();
+setTimeout(() => document.getElementById("splash").classList.add("hide"), 1100);
+document.getElementById("splash").addEventListener("click", e => e.currentTarget.classList.add("hide"));
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
