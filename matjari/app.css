@@ -185,3 +185,53 @@ main{max-width:1060px;margin:auto;padding:18px 16px calc(110px + env(safe-area-i
 .cover-gallery button.on{border-color:var(--rose);box-shadow:0 0 0 3px rgba(196,85,122,.35)}
 .cover-check{position:absolute;top:8px;inset-inline-start:8px;background:var(--rose);color:#fff;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:700;z-index:1}
 #cover-preview .store-head{padding:20px}
+
+/* v1.0.5 profile photo, stars, badges, verification */
+.head-row{display:flex;gap:16px;align-items:flex-start}
+.head-main{flex:1;min-width:0}
+.head-row .logo{width:64px;height:64px;border-radius:18px;flex:none}
+.avatar-wrap{position:relative;flex:none}
+.avatar{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block;border:3px solid rgba(255,255,255,.65);background:linear-gradient(150deg,var(--sand),#f3d9c8)}
+.avatar.cutout{object-fit:contain;padding:5px}
+.avatar.initials{display:grid;place-items:center;font-size:28px;font-weight:700;color:var(--plum);background:linear-gradient(145deg,#ffd98a,var(--sand))}
+.verified-dot{position:absolute;bottom:-2px;inset-inline-end:-2px;width:26px;height:26px;border-radius:50%;background:var(--gold);color:#fff;display:grid;place-items:center;font-weight:700;font-size:15px;border:2.5px solid #fff;box-shadow:0 4px 10px rgba(64,35,58,.35)}
+.verified-mark{display:inline-grid;place-items:center;width:26px;height:26px;border-radius:50%;background:var(--gold);color:#fff;font-size:15px;vertical-align:middle}
+.trust-line{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px}
+.trust-stars{color:#ffe9b8;font-size:16px}
+.trust-stars .stars{color:var(--gold);letter-spacing:2px}
+.trust-stars .stars.none{color:rgba(255,255,255,.55)}
+.rate-count{color:#f3dfe8;font-size:14px}
+.badge-chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.32);padding:3px 12px;border-radius:99px;font-size:14px;font-weight:700}
+.badge-chip.verified{background:var(--gold);color:var(--plum);border:0}
+.card-stars{color:var(--gold);letter-spacing:2px;font-size:16px;line-height:1.5}
+.card-stars .stars.none{color:#d8c6b4}
+.card-stars b{color:var(--plum);letter-spacing:0}
+.card-stars .rate-count{color:var(--muted);font-size:13.5px}
+.rate-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}
+.rate-row>span:first-child{flex:1;min-width:140px;font-weight:700;color:var(--plum)}
+.rate-stars{display:inline-flex;gap:2px}
+.rate-stars button{border:0;background:none;font-size:34px;line-height:1;padding:4px 2px;cursor:pointer;color:#d8c6b4;min-width:40px;min-height:44px}
+.rate-stars button.on{color:var(--gold);text-shadow:0 2px 8px rgba(217,164,65,.5)}
+.rate-stars button[disabled]{opacity:.6}
+.rated-done{color:var(--ok);font-weight:700}
+.goal-row{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;color:var(--ink)}
+.goal-bar{height:10px;border-radius:99px;background:var(--sand);overflow:hidden;margin-top:4px}
+.goal-bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--gold),var(--rose));transition:width .4s ease}
+.badge-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.badge-card{border:1.5px solid var(--line);border-radius:16px;padding:14px;text-align:center;background:#fff;display:grid;gap:2px;justify-items:center}
+.badge-card .bic{font-size:34px;line-height:1.3}
+.badge-card b{color:var(--plum)}
+.badge-card span{font-weight:700;color:var(--muted);font-size:14px}
+.badge-card small{color:var(--muted);font-size:13px;line-height:1.6}
+.badge-card.earned{border-color:var(--gold);background:linear-gradient(160deg,#fff8ea,#fff);box-shadow:0 6px 18px rgba(217,164,65,.22)}
+.badge-card.earned span{color:var(--ok)}
+.badge-card.locked{opacity:.62;filter:grayscale(.55)}
+#avatar-prev .avatar-wrap{margin:auto}
+@media(max-width:560px){
+  .head-row{gap:12px}
+  .head-row .logo{display:none}
+  .store-head h1{font-size:26px}
+}
+.card .trust-stars{color:var(--plum)}
+.card .trust-stars .rate-count{color:var(--muted)}
+.store-head .trust-line{margin-top:14px}

@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.4";
+const VERSION = "1.0.5";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -103,6 +103,32 @@ async function hydrateCovers() {
     imgs.forEach(el => { const url = data[el.dataset.coverImg]; if (url) el.src = url; });
   } catch { /* keep plum gradient / sand placeholders */ }
 }
+const starsRow = (avg, count) => {
+  if (!count) return `<span class="stars none" title="لا تقييمات بعد">☆☆☆☆☆</span> <span class="rate-count">لا تقييمات بعد</span>`;
+  const full = Math.round(avg);
+  return `<span class="stars" title="متوسط التقييم">${"★".repeat(full)}${"☆".repeat(5 - full)}</span> <b>${avg.toFixed(1)}</b> <span class="rate-count">(${count} تقييم)</span>`;
+};
+const initialsOf = name => String(name || "متجري").trim().split(/\s+/).slice(0, 2).map(w => w[0]).join("");
+function avatarHTML(store, size) {
+  const verified = store.trust && store.trust.verified;
+  return `<div class="avatar-wrap" style="width:${size}px;height:${size}px">
+    ${store.profilePhoto
+      ? `<img class="avatar${isCutoutPhoto(store.profilePhoto) ? " cutout" : ""}" src="${store.profilePhoto}" alt="الصورة الشخصية لصاحبة المتجر">`
+      : `<div class="avatar initials" aria-hidden="true">${esc(initialsOf(store.name))}</div>`}
+    ${verified ? `<span class="verified-dot" title="حساب موثّق بنشاط المتجر">✓</span>` : ""}
+  </div>`;
+}
+function trustLineHTML(store) {
+  const t = store.trust;
+  if (!t) return "";
+  const badges = (t.badges || []).map(b =>
+    `<span class="badge-chip" title="شارة مكتسبة: ${esc(b.label)}">${b.icon} ${esc(b.label)}</span>`).join("");
+  return `<div class="trust-line">
+    <span class="trust-stars">${starsRow(t.rating.avg, t.rating.count)}</span>
+    ${t.verified ? `<span class="badge-chip verified">✓ حساب موثّق</span>` : ""}
+    ${badges}
+  </div>`;
+}
 function storeHeadHTML(store, compact) {
   const cover = coverOf(store);
   const preset = isPresetCover(cover);
@@ -111,9 +137,15 @@ function storeHeadHTML(store, compact) {
     : "";
   const presetAttr = preset ? ` data-cover-preset="${cover.slice(7, -5)}"` : "";
   return `<section class="store-head${cover ? " has-cover" : ""}"${presetAttr} style="${compact ? "padding:20px 24px;" : ""}${bg}">
-      ${store.logo ? `<img class="logo${isCutoutPhoto(store.logo) ? " cutout" : ""}" src="${store.logo}" alt="شعار المتجر">` : `<div class="logo">🧺</div>`}
-      <h1>${esc(store.name)}</h1>
-      ${store.tagline ? `<p class="tag">${esc(store.tagline)}</p>` : ""}
+      <div class="head-row">
+        ${avatarHTML(store, compact ? 64 : 76)}
+        <div class="head-main">
+          <h1>${esc(store.name)}</h1>
+          ${store.tagline ? `<p class="tag">${esc(store.tagline)}</p>` : ""}
+        </div>
+        ${store.logo ? `<img class="logo${isCutoutPhoto(store.logo) ? " cutout" : ""}" src="${store.logo}" alt="شعار المتجر">` : ""}
+      </div>
+      ${trustLineHTML(store)}
       <div class="chips">
         ${store.demo ? `<span class="chip demo">متجر تجريبي — منتجات عيّنة</span>` : ""}
         ${store.category ? `<span class="chip">${esc(categoryLabel(store.category))}</span>` : ""}
@@ -138,6 +170,25 @@ function compressCover(file, cb) {
       if (url.length < 240000) { cb(url); URL.revokeObjectURL(img.src); return; }
     }
     toast("صورة الغلاف كبيرة، جرّبي صورة أصغر", true);
+    URL.revokeObjectURL(img.src);
+  };
+  img.onerror = () => toast("تعذّرت قراءة الصورة", true);
+  img.src = URL.createObjectURL(file);
+}
+
+function compressAvatar(file, cb) {
+  const img = new Image();
+  img.onload = () => {
+    const side = Math.min(img.width, img.height);
+    const sx = (img.width - side) / 2, sy = (img.height - side) / 2;
+    for (const [w, q] of [[480, .85], [400, .8], [320, .74]]) {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = w;
+      c.getContext("2d").drawImage(img, sx, sy, side, side, 0, 0, w, w);
+      const url = c.toDataURL("image/jpeg", q);
+      if (url.length < 240000) { cb(url); URL.revokeObjectURL(img.src); return; }
+    }
+    toast("الصورة الشخصية كبيرة، جرّبي صورة أصغر", true);
     URL.revokeObjectURL(img.src);
   };
   img.onerror = () => toast("تعذّرت قراءة الصورة", true);
@@ -170,6 +221,7 @@ async function viewHome() {
     <div class="card feat"><div class="fic">📦</div><h3>سجل طلباتك</h3><p>كل طلب محفوظ بحالته: جديد، مؤكد، تم التسليم، ومدفوع أو لا.</p></div>
     <div class="card feat"><div class="fic">🚚</div><h3>توصيل أو استلام</h3><p>رسوم توصيل وملاحظة ولاية من إعداداتك، تُحسب تلقائيًا في الطلب.</p></div>
     <div class="card feat"><div class="fic">🔳</div><h3>رمز QR لمتجرك</h3><p>رمز جاهز للطباعة على التغليف أو بطاقة الشكر.</p></div>
+    <div class="card feat"><div class="fic">⭐</div><h3>تقييمات وشارات وتوثيق</h3><p>نجوم لكل منتج من زبونات طلبن فعلًا، وشارات إنجاز، وحساب موثّق بنشاط متجرك.</p></div>
     <div class="card feat"><div class="fic">🇴🇲</div><h3>عربي بالكامل</h3><p>واجهة عربية من اليمين لليسار وأسعار بالريال العُماني.</p></div>
   </div>
   <h2 class="section-title">شوفيه بنفسك</h2>
@@ -192,6 +244,7 @@ function productCard(p, cart) {
       ${p.available ? "" : `<span class="unavail">غير متاح حاليًا</span>`}</div>
     <div class="body">
       <h3>${esc(p.name)}</h3>
+      <div class="card-stars">${starsRow(p.rating ? p.rating.avg : 0, p.rating ? p.rating.count : 0)}</div>
       <p class="desc">${esc(p.desc || "")}</p>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="price">${omr(p.price)}</span>
@@ -228,7 +281,10 @@ async function viewStore(slug) {
   function draw() {
     app.innerHTML = `
     ${storeHeadHTML(store)}
-    <h2 class="section-title">المنتجات</h2>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <h2 class="section-title" style="margin-bottom:0">المنتجات</h2>
+      <button class="btn small ghost" id="rate-order-btn" style="margin-inline-start:auto">⭐ قيّمي منتجات طلبك</button>
+    </div>
     ${store.products.length
       ? `<div class="grid">${store.products.map(p => productCard(p, cart)).join("")}</div>`
       : `<div class="empty"><div class="eic">🧺</div><p>لا منتجات بعد في هذا المتجر.</p></div>`}
@@ -247,6 +303,8 @@ async function viewStore(slug) {
     });
     const cb = document.getElementById("checkout-btn");
     if (cb) cb.onclick = checkout;
+    const rb = document.getElementById("rate-order-btn");
+    if (rb) rb.onclick = () => rateLookupModal(store);
   }
   function checkout() {
     const items = cartItems();
@@ -315,12 +373,66 @@ function orderSuccess(store, res) {
       ${res.waUrl ? `<a class="btn wa" href="${res.waUrl}" target="_blank" rel="noopener">📲 إرسال عبر واتساب</a>` : ""}
       <button class="btn ghost" id="copy-order">نسخ نص الطلب</button>
       <button class="btn dark" id="show-invoice">🧾 الفاتورة</button>
+    </div>
+    <h3 style="color:var(--plum);margin:20px 0 4px">⭐ قيّمي منتجاتك</h3>
+    <p class="hint" style="color:var(--muted);margin:0 0 8px">نجومك تساعد زبونات أخريات وتكافئ البائعة المجتهدة.</p>
+    <div id="success-rate-items">
+      ${o.items.map(i => `<div class="rate-row"><span>${esc(i.name)}</span>${starInputHTML(i.id)}</div>`).join("")}
     </div>`);
+  wireStarInputs(document.getElementById("success-rate-items"), (productId, stars) =>
+    api("/api/rate/" + store.slug, { method: "POST", body: { orderId: o.id, phone: o.phone, productId, stars } }));
   document.getElementById("copy-order").onclick = async () => {
     try { await navigator.clipboard.writeText(res.waText); toast("نُسخ نص الطلب"); }
     catch { toast("تعذّر النسخ التلقائي", true); }
   };
   document.getElementById("show-invoice").onclick = () => showInvoice(store, o);
+}
+function starInputHTML(productId) {
+  return `<span class="rate-stars" data-rate-for="${productId}">
+    ${[1, 2, 3, 4, 5].map(n => `<button type="button" data-stars="${n}" aria-label="${n} نجوم">★</button>`).join("")}
+  </span>`;
+}
+function wireStarInputs(root, onRate) {
+  root.querySelectorAll("[data-rate-for]").forEach(box => {
+    const btns = [...box.querySelectorAll("[data-stars]")];
+    const paint = n => btns.forEach(b => b.classList.toggle("on", +b.dataset.stars <= n));
+    btns.forEach(b => {
+      b.onmouseenter = () => paint(+b.dataset.stars);
+      b.onclick = async () => {
+        paint(+b.dataset.stars);
+        btns.forEach(x => x.disabled = true);
+        try { await onRate(box.dataset.rateFor, +b.dataset.stars); box.outerHTML = `<span class="rated-done">شكرًا لتقييمك 🌸</span>`; }
+        catch (e) { toast(e.message, true); btns.forEach(x => x.disabled = false); }
+      };
+    });
+    box.onmouseleave = () => paint(0);
+  });
+}
+function rateLookupModal(store) {
+  openModal(`<h2>⭐ تقييم منتجات طلبك</h2>
+    <p style="color:var(--muted);margin-top:0">التقييم مرتبط بطلب حقيقي حتى تكون النجوم صادقة. اكتبي رقم طلبك ورقم هاتفك الذي طلبتِ به.</p>
+    <form class="form" id="rate-lookup-form">
+      <div class="row2">
+        <div class="field"><label>رقم الطلب *</label><input name="orderNo" required placeholder="M-0001" dir="ltr" style="text-align:left"></div>
+        <div class="field"><label>رقم هاتفك *</label><input name="phone" required inputmode="tel" placeholder="9XXXXXXX"></div>
+      </div>
+      <button class="btn primary" type="submit">عرض منتجات طلبي</button>
+    </form>
+    <div id="rate-items"></div>`);
+  document.getElementById("rate-lookup-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const box = document.getElementById("rate-items");
+    try {
+      const res = await api("/api/rate-lookup/" + store.slug, { method: "POST",
+        body: { orderNo: fd.get("orderNo"), phone: fd.get("phone") } });
+      box.innerHTML = `<h3 style="color:var(--plum)">منتجات طلبك ${esc(res.orderNo)}</h3>` +
+        res.items.map(i => `<div class="rate-row"><span>${esc(i.name)}</span>
+          ${i.rated ? `<span class="rated-done">قيّمتِه من قبل 🌸</span>` : starInputHTML(i.id)}</div>`).join("");
+      wireStarInputs(box, (productId, stars) => api("/api/rate/" + store.slug, { method: "POST",
+        body: { orderNo: fd.get("orderNo"), phone: fd.get("phone"), productId, stars } }));
+    } catch (err) { toast(err.message, true); }
+  };
 }
 function invoiceHTML(store, o) {
   const date = new Date(o.at).toLocaleString("ar-OM", { dateStyle: "medium", timeStyle: "short" });
@@ -451,6 +563,23 @@ async function viewDashboard(tab = "overview") {
       ${store.products.length === 0 ? `<div class="empty"><div class="eic">🌱</div>
         <h3>متجرك جاهز، باقي أول منتج</h3><p>أضيفي منتجًا بصورته وسعره، ثم شاركي رابطك.</p>
         <button class="btn primary" onclick="location.hash='#/dashboard/products'">أضيفي أول منتج</button></div>` : ""}
+      ${me.trust ? `<div class="card" style="margin-top:16px">
+        <h3 style="margin:0 0 4px;color:var(--plum)">${me.trust.verified ? "✓ حسابك موثّق" : "🏅 شاراتك وتوثيق حسابك"}</h3>
+        <p class="hint" style="color:var(--muted);margin:0 0 10px">${me.trust.verified
+          ? "حسابك موثّق بنشاط متجرك، وعلامة التوثيق ظاهرة لزبوناتك."
+          : "التوثيق يُكتسب بنشاط متجرك الحقيقي، بلا أوراق: أكملي الأهداف التالية وتظهر علامة «حساب موثّق» لزبوناتك تلقائيًا."}</p>
+        <div class="trust-stars" style="margin-bottom:10px">${starsRow(me.trust.rating.avg, me.trust.rating.count)}</div>
+        ${me.trust.verification.checks.map(c => `
+          <div class="goal-row"><span>${c.met ? "✅" : "⬜"} ${esc(c.label)}</span><b>${c.cur}/${c.goal}</b></div>
+          <div class="goal-bar"><i style="width:${Math.min(100, c.goal ? (c.cur / c.goal) * 100 : 0)}%"></i></div>`).join("")}
+        <h4 style="color:var(--plum);margin:16px 0 8px">شاراتك</h4>
+        <div class="badge-grid">${me.trust.badges.map(b => `
+          <div class="badge-card ${b.earned ? "earned" : "locked"}" title="${esc(b.desc)}">
+            <div class="bic">${b.icon}</div><b>${esc(b.label)}</b>
+            <span>${b.earned ? "مكتسبة ✓" : b.cur + "/" + b.goal}</span>
+            <small>${esc(b.desc)}</small>
+          </div>`).join("")}</div>
+      </div>` : ""}
       <div class="card" style="margin-top:16px">
         <h3 style="margin:0 0 8px;color:var(--plum)">رابط متجرك</h3>
         <div class="linkbox"><span style="flex:1">${esc(storeUrl(store.slug))}</span></div>
@@ -469,7 +598,9 @@ async function viewDashboard(tab = "overview") {
         ? `<div class="grid">${store.products.map(p => `<article class="product">
             <div class="ph">${p.photo ? `<img${cutoutClass(p.photo)} src="${p.photo}" alt="">` : esc(p.emoji || "🛍️")}
             ${p.available ? "" : `<span class="unavail">غير متاح</span>`}</div>
-            <div class="body"><h3>${esc(p.name)}</h3><p class="desc">${esc(p.desc || "")}</p>
+            <div class="body"><h3>${esc(p.name)}</h3>
+            <div class="card-stars">${starsRow(p.rating ? p.rating.avg : 0, p.rating ? p.rating.count : 0)}</div>
+            <p class="desc">${esc(p.desc || "")}</p>
             <span class="price">${omr(p.price)}</span>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
               <button class="btn small ghost" data-edit="${p.id}">✏️ تعديل</button>
@@ -516,6 +647,15 @@ async function viewDashboard(tab = "overview") {
         <div class="field"><label>نوع متجرك / ماذا تقدمين؟</label>
           <select name="category" id="category-select"><option value="">بدون تصنيف</option>
           ${STORE_CATEGORIES.map(([id, label]) => `<option value="${id}" ${store.category === id ? "selected" : ""}>${label}</option>`).join("")}</select></div>
+        <div style="display:flex;gap:14px;align-items:center">
+          <div id="avatar-prev">${avatarHTML(store, 76)}</div>
+          <div class="field" style="flex:1"><label>صورتك الشخصية</label><input type="file" id="avatar-file" accept="image/*">
+          <div class="hint">تظهر لزبوناتك بجانب اسم متجرك وتبني الثقة. يمكنك تفريغ خلفيتها على جهازك أو تركها كما هي.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <span id="avatar-bg-btn"></span>
+            ${store.profilePhoto ? `<button type="button" class="btn small ghost" id="avatar-remove">إزالة الصورة</button>` : ""}
+          </div></div>
+        </div>
         <div class="field"><label>صورة متجرك (الغلاف)</label>
           <div id="cover-preview"></div>
           <p class="hint">ارفعي صورة شخصية لمتجرك، أو اختاري غلافًا جاهزًا حسب نوع متجرك. المعاينة فوق كما تراها الزبونة بالضبط.</p>
@@ -630,8 +770,32 @@ async function viewDashboard(tab = "overview") {
       if (file) compressCover(file, d => { coverData = d; drawCover(); toast("جهز غلافك الشخصي، اضغطي حفظ 🌸"); });
     };
     document.getElementById("cover-remove").onclick = () => { coverData = ""; drawCover(); };
+    let avatarData;
+    const drawAvatarPrev = d => {
+      document.getElementById("avatar-prev").innerHTML = avatarHTML({ ...store, profilePhoto: d }, 76);
+      const btnBox = document.getElementById("avatar-bg-btn");
+      btnBox.innerHTML = d && !isCutoutPhoto(d)
+        ? `<button type="button" class="btn small ghost" id="avatar-bg-remove">✨ تفريغ خلفية الصورة</button>` : "";
+      const b = document.getElementById("avatar-bg-remove");
+      if (b) b.onclick = async () => {
+        const blob = await (await fetch(d)).blob();
+        const choice = await MatjariBg.ask(blob, { kind: "logo" });
+        if (choice.action === "clean") { avatarData = choice.dataUrl; drawAvatarPrev(avatarData); toast("فُرّغت خلفية صورتك، اضغطي حفظ 🌸"); }
+      };
+    };
+    if (store.profilePhoto) drawAvatarPrev(store.profilePhoto);
+    document.getElementById("avatar-file").onchange = async e => {
+      const file = e.target.files[0]; e.target.value = "";
+      if (!file) return;
+      const choice = await MatjariBg.ask(file, { kind: "logo" });
+      if (choice.action === "skip") return;
+      if (choice.action === "clean") { avatarData = choice.dataUrl; drawAvatarPrev(avatarData); toast("جهزت صورتك النظيفة، اضغطي حفظ 🌸"); }
+      else compressAvatar(file, d => { avatarData = d; drawAvatarPrev(d); toast("جهزت صورتك الشخصية، اضغطي حفظ 🌸"); });
+    };
+    const avatarRemove = document.getElementById("avatar-remove");
+    if (avatarRemove) avatarRemove.onclick = () => { avatarData = ""; drawAvatarPrev(""); toast("ستُزال الصورة عند الحفظ"); };
     document.getElementById("export-data").onclick = () => {
-      const blob = new Blob([JSON.stringify({ store, orders }, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ store, orders, trust: me.trust || null, ratings: me.ratings || [] }, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = "matjari-" + store.slug + ".json"; a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
@@ -677,6 +841,7 @@ async function viewDashboard(tab = "overview") {
           wilayat: fd.get("wilayat"), deliveryFee: fd.get("deliveryFee"),
           deliveryNote: fd.get("deliveryNote"), vatEnabled: !!fd.get("vatEnabled"),
           ...(logoData !== undefined ? { logo: logoData } : {}),
+          ...(avatarData !== undefined ? { profilePhoto: avatarData } : {}),
           category: fd.get("category"), cover: coverData,
         }});
         toast("حُفظت إعدادات متجرك 🌸"); viewDashboard("settings");
