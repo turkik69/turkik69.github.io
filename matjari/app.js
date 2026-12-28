@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.8";
+const VERSION = "1.0.9";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -1158,7 +1158,7 @@ async function loadAdminBox() {
     ${(moderation.audit || []).length ? `<h3 style="color:var(--plum)">سجل حذف الإعلانات المخالفة</h3>
       <div class="card">${moderation.audit.slice(0, 30).map(e => `<div class="goal-row"><span>حذف «${esc(e.productName || "")}» من ${esc(e.storeName || "")} — ${esc(e.reason || "")}${e.note ? " · " + esc(e.note) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}
     ${(data.audit || []).length ? `<h3 style="color:var(--plum)">سجل القرارات</h3>
-      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
+      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية","orphan-cleaned":"تنظيف طلب محذوف"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
   box.querySelectorAll("[data-reply]").forEach(f => f.onsubmit = async e => {
     e.preventDefault();
     try { await api("/api/admin/messages/" + f.dataset.reply, { method: "POST",
@@ -1172,17 +1172,17 @@ async function loadAdminBox() {
   });
   box.querySelectorAll("[data-approve]").forEach(b => b.onclick = async () => {
     if (!confirm("تأكيد وصول التحويل وتفعيل العضوية؟")) return;
-    try { await api("/api/admin/subscriptions/" + b.dataset.approve + "/decision",
+    try { const r = await api("/api/admin/subscriptions/" + b.dataset.approve + "/decision",
       { method: "POST", body: { decision: "approved" } });
-      toast("فُعّلت العضوية ✅"); loadAdminBox(); }
+      toast(r.cleaned ? r.message : "فُعّلت العضوية ✅"); loadAdminBox(); }
     catch (e) { toast(e.message, true); }
   });
   box.querySelectorAll("[data-reject]").forEach(b => b.onclick = async () => {
     const reason = prompt("سبب الرفض كما سيظهر للبائعة:", "لم يُؤكَّد وصول التحويل بعد");
     if (reason === null) return;
-    try { await api("/api/admin/subscriptions/" + b.dataset.reject + "/decision",
+    try { const r = await api("/api/admin/subscriptions/" + b.dataset.reject + "/decision",
       { method: "POST", body: { decision: "rejected", reason } });
-      toast("رُفض الطلب"); loadAdminBox(); }
+      toast(r.cleaned ? r.message : "رُفض الطلب"); loadAdminBox(); }
     catch (e) { toast(e.message, true); }
   });
   document.getElementById("admin-settings-form").onsubmit = async e => {

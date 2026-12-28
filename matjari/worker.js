@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.8";
+const VERSION = "matjari-v1.0.9";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -123,6 +123,69 @@ async function auditLog(env, entry) {
   const log = (await getJSON(env, "subaudit")) || [];
   log.unshift({ ...entry, at: new Date().toISOString() });
   await putJSON(env, "subaudit", log.slice(0, 500));
+}
+
+/* Orphan sweep (v1.0.9): account deletion cascades, but KV eventual
+   consistency (or a manual KV cleanup) can leave subscription requests,
+   admin message threads and store reports whose store/account is gone.
+   Those must never sit in the admin queue undecidable. A record is an
+   orphan only when BOTH its store and its seller account are missing
+   and it is older than the consistency window, so a just-registered
+   seller is never swept by a lagging read. */
+const ORPHAN_MIN_AGE_MS = 10 * 60 * 1000;
+async function storeExists(env, slug) {
+  if (!slug || slug === "demo") return true;
+  return !!(await getJSON(env, "store:" + slug));
+}
+async function removeSubRequest(env, id) {
+  await env.MATJARI.delete("subreq:" + id);
+  const idx = (await getJSON(env, "subreq-index")) || [];
+  if (idx.includes(id)) await putJSON(env, "subreq-index", idx.filter(x => x !== id));
+}
+async function sweepOrphans(env) {
+  const removed = { requests: 0, threads: 0, reports: 0 };
+  try {
+    const now = Date.now();
+    for (const r of await listSubRequests(env)) {
+      const age = now - (Date.parse(r.createdAt) || 0);
+      if (age < ORPHAN_MIN_AGE_MS) continue;
+      if (await storeExists(env, r.slug)) continue;
+      if (r.email && await getJSON(env, "seller:" + r.email)) continue;
+      await removeSubRequest(env, r.id);
+      removed.requests++;
+    }
+    const listed = await env.MATJARI.list({ prefix: "msgs:" });
+    for (const k of listed.keys) {
+      const slug = k.name.slice(5);
+      if (await storeExists(env, slug)) continue;
+      const t = await getJSON(env, k.name);
+      const lastAt = t?.list?.length ? Date.parse(t.list[t.list.length - 1].at) || 0 : 0;
+      if (now - lastAt < ORPHAN_MIN_AGE_MS) continue;
+      await env.MATJARI.delete(k.name);
+      removed.threads++;
+    }
+    const reports = (await getJSON(env, "reports")) || [];
+    if (reports.length) {
+      const keep = [];
+      for (const r of reports) {
+        if (await storeExists(env, r.slug)) keep.push(r);
+        else removed.reports++;
+      }
+      if (keep.length !== reports.length) await putJSON(env, "reports", keep);
+    }
+    /* Anonymize audit entries pointing at stores that no longer exist. */
+    for (const key of ["subaudit", "modaudit"]) {
+      const log = (await getJSON(env, key)) || [];
+      let changed = false;
+      for (const e of log) {
+        if (e.slug && e.slug !== "(محذوف)" && !(await storeExists(env, e.slug))) {
+          e.slug = "(محذوف)"; e.storeName = "(حُذف الحساب)"; changed = true;
+        }
+      }
+      if (changed) await putJSON(env, key, log);
+    }
+  } catch (e) { console.error("orphan sweep failed"); }
+  return removed;
 }
 
 const DEMO_STORE = {
@@ -625,10 +688,22 @@ async function handle(env, req) {
     if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
       return err("كلمة المرور غير صحيحة", 401);
     const myReqs = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
-    for (const r of myReqs) await env.MATJARI.delete("subreq:" + r.id);
+    const myIds = new Set(myReqs.map(r => r.id));
+    /* Per-slug request list survives KV list lag at deletion time. */
+    for (const id of (await getJSON(env, "subreqs:" + seller.slug)) || []) myIds.add(id);
+    for (const id of myIds) await env.MATJARI.delete("subreq:" + id);
     const idx = (await getJSON(env, "subreq-index")) || [];
-    await putJSON(env, "subreq-index", idx.filter(id => !myReqs.some(r => r.id === id)));
+    await putJSON(env, "subreq-index", idx.filter(id => !myIds.has(id)));
+    await env.MATJARI.delete("subreqs:" + seller.slug);
     await env.MATJARI.delete("msgs:" + seller.slug);
+    const allReports = (await getJSON(env, "reports")) || [];
+    const keptReports = allReports.filter(r => r.slug !== seller.slug);
+    if (keptReports.length !== allReports.length) await putJSON(env, "reports", keptReports);
+    const sessListed = await env.MATJARI.list({ prefix: "session:" });
+    for (const k of sessListed.keys) {
+      const sess = await getJSON(env, k.name);
+      if (sess && sess.email === seller.email) await env.MATJARI.delete(k.name);
+    }
     await env.MATJARI.delete("pushsubs:" + seller.email);
     await env.MATJARI.delete("notices:" + seller.email);
     const peListed = await env.MATJARI.list({ prefix: "pushevent:" + seller.email + ":" });
@@ -784,6 +859,9 @@ async function handle(env, req) {
     const index = (await getJSON(env, "subreq-index")) || [];
     index.unshift(request.id);
     await putJSON(env, "subreq-index", index.slice(0, 1000));
+    const mineIds = (await getJSON(env, "subreqs:" + seller.slug)) || [];
+    mineIds.unshift(request.id);
+    await putJSON(env, "subreqs:" + seller.slug, mineIds.slice(0, 100));
     await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
       package: pkg, amount: def.price, requestId: request.id });
     await notifyAdmins(env, { kind: "subscription-request",
@@ -825,6 +903,7 @@ async function handle(env, req) {
   if (path.startsWith("/api/admin/")) {
     if (!isAdmin) return err("هذه الصفحة لمسؤولة النظام فقط", 403);
     if (path === "/api/admin/subscriptions" && req.method === "GET") {
+      await sweepOrphans(env);
       const settings = (await getJSON(env, "settings:subscriptions")) || {};
       return json({ ok: true, requests: await listSubRequests(env),
         audit: (await getJSON(env, "subaudit")) || [],
@@ -867,6 +946,17 @@ async function handle(env, req) {
       }
       if (!request) return err("طلب الاشتراك غير موجود", 404);
       if (request.status !== "pending") return err("هذا الطلب حُسم من قبل", 409);
+      /* Store/account deleted after submitting: remove the request from
+         the queue with a clear message instead of a dead-end error. */
+      if (!(await storeExists(env, request.slug)) &&
+          !(request.email && await getJSON(env, "seller:" + request.email))) {
+        await removeSubRequest(env, request.id);
+        await auditLog(env, { action: "orphan-cleaned", slug: "(محذوف)",
+          storeName: "(حُذف الحساب)", package: request.package,
+          amount: request.amount, requestId: request.id });
+        return json({ ok: true, cleaned: true,
+          message: "حُذف حساب هذا المتجر، فأُزيل طلبه من قائمة الانتظار." });
+      }
       const decision = body.decision;
       if (!["approved", "rejected"].includes(decision)) return err("قرار غير صحيح");
       request.status = decision;
@@ -876,7 +966,7 @@ async function handle(env, req) {
         request.rejectReason = clean(body.reason, 300) || "لم يُؤكَّد وصول التحويل";
       } else {
         const target = await loadStore(env, request.slug);
-        if (!target) return err("متجر الطلب لم يعد موجودًا", 404);
+        if (!target) return err("حُذف حساب هذا المتجر، فلا يمكن تفعيل اشتراكه.", 404);
         ensurePlan(target);
         const def = PLANS[request.package];
         const now = Date.now();
@@ -908,6 +998,7 @@ async function handle(env, req) {
       return json({ ok: true, request });
     }
     if (path === "/api/admin/messages" && req.method === "GET") {
+      await sweepOrphans(env);
       const listed = await env.MATJARI.list({ prefix: "msgs:" });
       const threads = [];
       for (const k of listed.keys) {
@@ -951,6 +1042,7 @@ async function handle(env, req) {
     }
     /* ---- moderation: admin may delete any violating listing ---- */
     if (path === "/api/admin/moderation" && req.method === "GET") {
+      await sweepOrphans(env);
       const listed = await env.MATJARI.list({ prefix: "store:" });
       const audit = (await getJSON(env, "modaudit")) || [];
       const violations = {};
