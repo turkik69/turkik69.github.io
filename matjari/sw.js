@@ -1,5 +1,5 @@
-const CACHE = "matjari-v1.0.1";
-const SHELL = ["./", "index.html", "app.css?v=1.0.1", "app.js?v=1.0.1", "manifest.webmanifest", "icon.svg"];
+const CACHE = "matjari-v1.0.2";
+const SHELL = ["./", "index.html", "app.css?v=1.0.2", "app.js?v=1.0.2", "manifest.webmanifest", "icon.svg"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
