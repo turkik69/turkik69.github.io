@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -632,7 +632,7 @@ function viewRegister() {
           <div class="hint">إن دعتك بائعة في متجري فاتركي رمزها هنا: عند إكمال متجرك (صورة ووصف و٥ منتجات) تحصلان معًا على شهر فضي مجاني.</div></div>
         <div class="field"><label>البريد الإلكتروني *</label><input name="email" type="email" required autocomplete="email"></div>
         <div class="field"><label>كلمة المرور *</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
-          <div class="hint">٦ أحرف على الأقل.</div></div>
+          <div class="hint">٨ أحرف على الأقل.</div></div>
         <button class="btn primary" type="submit">إنشاء متجري 🌸</button>
       </form>
       <p style="text-align:center">عندك متجر؟ <a href="#/login">سجّلي دخولك</a></p>

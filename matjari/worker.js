@@ -1,12 +1,21 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.1.0";
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization",
-};
+const VERSION = "matjari-v1.1.1";
+/* CORS: only the app's own origins may call the API from a browser.
+   Bearer tokens (not cookies) are used, so CSRF does not apply, but an
+   open "*" let any website drive login/order attempts from visitors'
+   browsers. */
+const ALLOWED_ORIGINS = ["https://byyassmin.com", "https://www.byyassmin.com", "https://turkik69.github.io"];
+let reqOrigin = "";
+function corsHeaders() {
+  const h = { "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type,Authorization", "Vary": "Origin" };
+  if (ALLOWED_ORIGINS.includes(reqOrigin)) h["Access-Control-Allow-Origin"] = reqOrigin;
+  return h;
+}
 function json(data, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
+  return new Response(JSON.stringify(data), { status, headers: {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", ...corsHeaders() } });
 }
 function err(msg, status = 400) { return json({ ok: false, error: msg }, status); }
 const enc = new TextEncoder();
@@ -14,16 +23,41 @@ async function sha256hex(s) {
   const b = await crypto.subtle.digest("SHA-256", enc.encode(s));
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
-async function hashPassword(password, salt) {
+const PBKDF2_ITERATIONS = 210000;
+async function hashPassword(password, salt, iterations = PBKDF2_ITERATIONS) {
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations: 60000, hash: "SHA-256" }, key, 256);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" }, key, 256);
   return [...new Uint8Array(bits)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
 function uid(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+/* Session tokens and password salts must be cryptographically random,
+   never Math.random (predictable PRNG). */
+function randomHex(bytes) {
+  return [...crypto.getRandomValues(new Uint8Array(bytes))].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+function timingSafeEqual(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+async function passwordOk(seller, password) {
+  const hash = await hashPassword(String(password || ""), seller.salt, seller.iterations || 60000);
+  return timingSafeEqual(hash, seller.passHash);
+}
+/* KV-backed rate limit counter. KV is eventually consistent, so this is
+   a strong brake on abuse, not an exact lock. Returns true if allowed. */
+async function rateLimit(env, key, max, ttlSeconds) {
+  const k = "rl:" + await sha256hex(key);
+  const count = Number(await env.MATJARI.get(k)) || 0;
+  if (count >= max) return false;
+  await env.MATJARI.put(k, String(count + 1), { expirationTtl: ttlSeconds });
+  return true;
+}
 function clean(s, max = 200) { return String(s ?? "").trim().slice(0, max); }
 function money(n) { return Math.round((Number(n) || 0) * 1000) / 1000; }
 function validSlug(s) { return /^[a-z0-9][a-z0-9-]{2,29}$/.test(s) && !["demo","api","admin","login","register","matjari"].includes(s); }
-function validImage(s) { return !s || (typeof s === "string" && s.startsWith("data:image/") && s.length < 260000); }
+function validImage(s) { return !s || (typeof s === "string" && /^data:image\/(png|jpeg|webp);base64,/.test(s) && s.length < 260000); }
 const STORE_CATEGORIES = ["sweets","perfume","fashion","coffee","natural","gifts","kids","beauty","other"];
 function validCategory(s) { return STORE_CATEGORIES.includes(s) ? s : ""; }
 function validCover(s) {
@@ -525,6 +559,16 @@ async function encryptPushPayload(sub, payloadObj) {
   const rs = new Uint8Array(4); new DataView(rs.buffer).setUint32(0, 4096);
   return concatBytes(salt, rs, new Uint8Array([asPublic.length]), asPublic, cipher);
 }
+/* Only real browser push services may be stored/fetched — an arbitrary
+   https endpoint would let a seller make the Worker POST to any URL. */
+function validPushEndpoint(endpoint) {
+  let u;
+  try { u = new URL(endpoint); } catch { return false; }
+  if (u.protocol !== "https:") return false;
+  const h = u.hostname.toLowerCase();
+  return h === "fcm.googleapis.com" || h.endsWith(".push.apple.com") ||
+    h === "updates.push.services.mozilla.com" || h.endsWith(".notify.windows.com");
+}
 async function vapidAuth(env, endpoint) {
   const aud = new URL(endpoint).origin;
   const header = b64u(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
@@ -538,6 +582,7 @@ async function vapidAuth(env, endpoint) {
 }
 async function sendPush(env, sub, payloadObj) {
   const body = await encryptPushPayload(sub, payloadObj);
+  if (!validPushEndpoint(sub.endpoint)) return 410;
   const r = await fetch(sub.endpoint, { method: "POST", headers: {
     "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
     "TTL": "86400", "Urgency": "high",
@@ -670,11 +715,12 @@ const ICONS = {"192": "iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAIAAADdvvtQAAAZ/klEQVR4n
 async function handle(env, req) {
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "") || "/";
-  if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+  reqOrigin = req.headers.get("Origin") || "";
+  if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders() });
   const iconMatch = path.match(/^\/icon-(192|512)\.png$/);
   if (iconMatch) {
     const bytes = Uint8Array.from(atob(ICONS[iconMatch[1]]), c => c.charCodeAt(0));
-    return new Response(bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800", ...CORS } });
+    return new Response(bytes, { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800", ...corsHeaders() } });
   }
   if (path === "/health") return json({ ok: true, version: VERSION, kv: !!env.MATJARI, push: !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) });
   let body = {};
@@ -764,6 +810,9 @@ async function handle(env, req) {
   if (m && req.method === "POST") {
     const store = await loadStore(env, m[1]);
     if (!store) return err("المتجر غير موجود", 404);
+    const orderIp = req.headers.get("cf-connecting-ip") || "unknown";
+    if (!await rateLimit(env, "order:" + store.slug + ":" + orderIp, 15, 60 * 60))
+      return err("طلبات كثيرة من هذا الجهاز خلال ساعة، انتظري قليلًا أو تواصلي مع المتجر واتساب", 429);
     const name = clean(body.name, 80), phone = clean(body.phone, 20).replace(/[^\d+]/g, "");
     const fulfil = body.fulfil === "pickup" ? "pickup" : "delivery";
     const note = clean(body.note, 300), address = clean(body.address, 200);
@@ -854,13 +903,16 @@ async function handle(env, req) {
 
   // ---- register ----
   if (path === "/api/register" && req.method === "POST") {
+    const regIp = req.headers.get("cf-connecting-ip") || "unknown";
+    if (!await rateLimit(env, "register:" + regIp, 10, 60 * 60 * 24))
+      return err("محاولات إنشاء حسابات كثيرة من هذا الجهاز اليوم، حاولي غدًا أو راسلي الدعم", 429);
     const email = clean(body.email, 120).toLowerCase();
     const password = String(body.password || "");
     const slug = clean(body.slug, 30).toLowerCase();
     const storeName = clean(body.storeName, 80);
     const whatsapp = clean(body.whatsapp, 20).replace(/\D/g, "");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err("اكتب بريدًا إلكترونيًا صحيحًا");
-    if (password.length < 6) return err("كلمة المرور ٦ أحرف على الأقل");
+    if (password.length < 8) return err("كلمة المرور ٨ أحرف على الأقل");
     if (!storeName) return err("اكتب اسم المتجر");
     if (!validSlug(slug)) return err("رابط المتجر: أحرف إنجليزية صغيرة وأرقام وشرطة، ٣–٣٠ حرفًا");
     if (whatsapp.length < 8) return err("اكتب رقم واتساب صحيحًا مع رمز الدولة");
@@ -878,8 +930,8 @@ async function handle(env, req) {
       const referrer = await loadStore(env, refCode);
       if (referrer && !referrer.demo) referredBy = refCode;
     }
-    const salt = uid("s");
-    const seller = { email, slug, salt, passHash: await hashPassword(password, salt),
+    const salt = randomHex(16);
+    const seller = { email, slug, salt, iterations: PBKDF2_ITERATIONS, passHash: await hashPassword(password, salt),
       displayName: clean(body.displayName, 80), referredBy,
       createdAt: new Date().toISOString() };
     const store = {
@@ -899,17 +951,31 @@ async function handle(env, req) {
     };
     await putJSON(env, "seller:" + email, seller);
     await saveStore(env, store);
-    const token = uid("tok_") + Math.random().toString(36).slice(2);
+    const token = "tok_" + randomHex(32);
     await putJSON(env, "session:" + await sha256hex(token), { email }, 60 * 60 * 24 * 90);
     return json({ ok: true, token, store: publicStore(store, true) });
   }
   // ---- login ----
   if (path === "/api/login" && req.method === "POST") {
     const email = clean(body.email, 120).toLowerCase();
+    const loginIp = req.headers.get("cf-connecting-ip") || "unknown";
+    const failKey = "loginfail:" + email + ":" + loginIp;
+    if ((Number(await env.MATJARI.get("rl:" + await sha256hex(failKey))) || 0) >= 10)
+      return err("محاولات دخول كثيرة غير ناجحة، انتظري ١٥ دقيقة ثم حاولي", 429);
     const seller = await getJSON(env, "seller:" + email);
-    if (!seller || await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+    if (!seller || !await passwordOk(seller, body.password)) {
+      await rateLimit(env, failKey, 10, 60 * 15);
       return err("البريد أو كلمة المرور غير صحيحة", 401);
-    const token = uid("tok_") + Math.random().toString(36).slice(2);
+    }
+    await env.MATJARI.delete("rl:" + await sha256hex(failKey));
+    /* Transparently upgrade older password hashes to current strength. */
+    if ((seller.iterations || 60000) < PBKDF2_ITERATIONS) {
+      seller.salt = randomHex(16);
+      seller.iterations = PBKDF2_ITERATIONS;
+      seller.passHash = await hashPassword(String(body.password || ""), seller.salt);
+      await putJSON(env, "seller:" + email, seller);
+    }
+    const token = "tok_" + randomHex(32);
     await putJSON(env, "session:" + await sha256hex(token), { email }, 60 * 60 * 24 * 90);
     const store = await loadStore(env, seller.slug);
     return json({ ok: true, token, store: store ? publicStore(store, true) : null });
@@ -925,7 +991,7 @@ async function handle(env, req) {
   const isAdmin = seller.role === "admin";
 
   if (path === "/api/account" && req.method === "DELETE") {
-    if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+    if (!await passwordOk(seller, body.password))
       return err("كلمة المرور غير صحيحة", 401);
     const myReqs = (await listSubRequests(env)).filter(r => r.slug === seller.slug);
     const myIds = new Set(myReqs.map(r => r.id));
@@ -1038,7 +1104,7 @@ async function handle(env, req) {
     const endpoint = clean(sub.endpoint, 1000);
     const p256dh = clean(sub.keys && sub.keys.p256dh, 200);
     const auth = clean(sub.keys && sub.keys.auth, 100);
-    if (!/^https:\/\//.test(endpoint) || p256dh.length < 80 || auth.length < 20)
+    if (!validPushEndpoint(endpoint) || p256dh.length < 80 || auth.length < 20)
       return err("تعذّر تسجيل هذا الجهاز للإشعارات، حدّثي الصفحة وحاولي مرة أخرى");
     const rec = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
     rec.subs = (rec.subs || []).filter(x => x.endpoint !== endpoint);
@@ -1291,7 +1357,7 @@ async function handle(env, req) {
         pendingEmail: seller.pendingEmailChange ? seller.pendingEmailChange.newEmail : "" });
     }
     if (path === "/api/admin/identity" && req.method === "PUT") {
-      if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+      if (!await passwordOk(seller, body.password))
         return err("كلمة المرور غير صحيحة", 401);
       const rec = await getJSON(env, "seller:" + seller.email);
       rec.displayName = clean(body.displayName, 80);
@@ -1301,7 +1367,7 @@ async function handle(env, req) {
       return json({ ok: true, displayName: rec.displayName, details: rec.details });
     }
     if (path === "/api/admin/identity/email" && req.method === "POST") {
-      if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+      if (!await passwordOk(seller, body.password))
         return err("كلمة المرور غير صحيحة", 401);
       const newEmail = clean(body.newEmail, 120).toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) return err("اكتب بريدًا إلكترونيًا صحيحًا");
@@ -1336,7 +1402,7 @@ async function handle(env, req) {
           : "لا توجد خدمة إرسال بريد مهيأة في الخادم بعد، فهذا رمز التأكيد يظهر مرة واحدة هنا: أرسليه من بريدك الجديد إلى support@byyassmin.com لإثبات ملكيته، ثم أدخليه هنا مع كلمة مرورك خلال ٣٠ دقيقة." });
     }
     if (path === "/api/admin/identity/email/confirm" && req.method === "POST") {
-      if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+      if (!await passwordOk(seller, body.password))
         return err("كلمة المرور غير صحيحة", 401);
       const rec = await getJSON(env, "seller:" + seller.email);
       const pend = rec.pendingEmailChange;
@@ -1428,7 +1494,7 @@ async function handle(env, req) {
         [r.id, r.storeName, r.slug, PLANS[r.package]?.label || r.package, r.amount,
          r.createdAt, r.decidedAt, r.planSince, r.planExpiresAt, r.note].map(csvCell).join(",")).join("\n");
       return new Response(csv, { headers: { "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": "attachment; filename=matjari-subscriptions.csv", ...CORS } });
+        "Content-Disposition": "attachment; filename=matjari-subscriptions.csv", ...corsHeaders() } });
     }
     m = path.match(/^\/api\/admin\/subscriptions\/([\w-]+)\/decision$/);
     if (m && req.method === "POST") {
