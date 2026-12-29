@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.1.1";
+const VERSION = "1.1.2";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -569,6 +569,7 @@ function viewLogin() {
         <div class="field"><label>كلمة المرور</label><input name="password" type="password" required autocomplete="current-password"></div>
         <button class="btn primary" type="submit">دخول</button>
       </form>
+      <p style="text-align:center"><a href="#/forgot">نسيت كلمة المرور؟</a></p>
       <p style="text-align:center">ما عندك متجر بعد؟ <a href="#/register">افتحي متجرك مجانًا</a></p>
     </div></div>${footer()}`;
   document.getElementById("login-form").onsubmit = async e => {
@@ -581,6 +582,68 @@ function viewLogin() {
     } catch (err) { toast(err.message, true); }
   };
 }
+/* Password recovery by email (v1.1.2): request a 6-digit code, send it
+   from the account email to support@byyassmin.com, إدارة المتجر
+   approves after matching it, then set a new password with the code.
+   If the server gains an email-sending service the code arrives by
+   email instead and step 1 says so. */
+function viewForgot() {
+  app.innerHTML = `<div style="max-width:480px;margin:26px auto">
+    <div class="card" style="padding:26px">
+      <h1 style="margin:0 0 4px;color:var(--plum)">استرجاع كلمة المرور 🔐</h1>
+      <p style="color:var(--muted);margin:0 0 18px">ببريد حسابك في متجري، دون الحاجة لكلمة المرور القديمة.</p>
+      <h3 style="color:var(--plum);margin:0 0 8px">١) اطلبي رمز الاسترجاع</h3>
+      <form class="form" id="forgot-form">
+        <div class="field"><label>بريد حسابك في متجري</label><input name="email" type="email" required autocomplete="email"></div>
+        <button class="btn primary" type="submit">طلب رمز الاسترجاع</button>
+      </form>
+      <div id="forgot-result"></div>
+      <h3 style="color:var(--plum);margin:22px 0 8px">٢) عيّني كلمة مرور جديدة</h3>
+      <p class="hint" style="color:var(--muted)">بعد اعتماد إدارة المتجر لطلبك (يصلك إشعار داخل التطبيق إن فعّلتِ الإشعارات)، أدخلي الرمز وكلمة مرور جديدة خلال ٣٠ دقيقة من الاعتماد. ستُلغى كل جلسات دخولك السابقة.</p>
+      <form class="form" id="reset-form">
+        <div class="field"><label>بريد حسابك في متجري</label><input name="email" type="email" required autocomplete="email"></div>
+        <div class="field"><label>رمز الاسترجاع (٦ أرقام)</label><input name="code" required inputmode="numeric" autocomplete="one-time-code" maxlength="6" dir="ltr" style="text-align:center;letter-spacing:4px"></div>
+        <div class="field"><label>كلمة المرور الجديدة</label><input name="password" type="password" required minlength="8" autocomplete="new-password">
+          <div class="hint">٨ أحرف على الأقل.</div></div>
+        <div class="field"><label>تأكيد كلمة المرور الجديدة</label><input name="password2" type="password" required minlength="8" autocomplete="new-password"></div>
+        <button class="btn primary" type="submit">تعيين كلمة المرور الجديدة</button>
+      </form>
+      <p style="text-align:center">تذكرتِها؟ <a href="#/login">سجّلي دخولك</a></p>
+    </div></div>${footer()}`;
+  document.getElementById("forgot-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const email = String(fd.get("email") || "").trim();
+    try {
+      const res = await api("/api/password/forgot", { method: "POST", body: { email } });
+      const box = document.getElementById("forgot-result");
+      const mailto = "mailto:support@byyassmin.com?subject=" +
+        encodeURIComponent("استرجاع كلمة مرور متجري") + "&body=" +
+        encodeURIComponent("أنا صاحبة الحساب " + email + " في متجري، ورمز استرجاع كلمة مروري هو: " + (res.code || "") + "\nأرسلت هذه الرسالة من بريد حسابي لإثبات ملكيته، بانتظار اعتماد إدارة المتجر.");
+      box.innerHTML = `<div class="card" style="margin-top:14px;background:var(--sand)">
+        <p style="margin:0 0 8px">${esc(res.message)}</p>
+        ${res.code ? `<div dir="ltr" style="text-align:center;font-size:34px;font-weight:700;letter-spacing:8px;color:var(--plum)">${esc(res.code)}</div>
+        <p class="hint" style="color:var(--muted)">أرسلي هذا الرمز <b>من بريد حسابك نفسه</b> (${esc(email)}) إلى support@byyassmin.com. الزر التالي يفتح بريدك برسالة جاهزة، تأكدي قبل الإرسال أن المُرسِل هو بريد حسابك في متجري.</p>
+        <a class="btn primary" href="${mailto}">✉️ إرسال الرمز من بريدي إلى الدعم</a>` : ""}
+      </div>`;
+      const resetEmail = document.querySelector("#reset-form input[name=email]");
+      if (resetEmail) resetEmail.value = email;
+      box.scrollIntoView({ behavior: "smooth", block: "center" });
+    } catch (err) { toast(err.message, true); }
+  };
+  document.getElementById("reset-form").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    if (fd.get("password") !== fd.get("password2")) { toast("كلمتا المرور غير متطابقتين", true); return; }
+    try {
+      const res = await api("/api/password/reset", { method: "POST",
+        body: { email: fd.get("email"), code: fd.get("code"), password: fd.get("password") } });
+      clearSession(); renderTopbar();
+      toast(res.message); location.hash = "#/login";
+    } catch (err) { toast(err.message, true); }
+  };
+}
+
 function viewRegister() {
   if (hasStore()) { location.hash = "#/dashboard"; return; }
   const q = new URLSearchParams((location.hash.split("?")[1] || ""));
@@ -1282,13 +1345,14 @@ async function loadAdminBox() {
   const box = document.getElementById("admin-box");
   if (!box) return;
   let data, inbox = { threads: [] }, moderation = { stores: [], audit: [], reasons: [] },
-    founding = null, identity = null;
+    founding = null, identity = null, pwResets = null;
   try {
     data = await api("/api/admin/subscriptions");
     inbox = await api("/api/admin/messages");
     moderation = await api("/api/admin/moderation");
     founding = await api("/api/admin/founding").catch(() => null);
     identity = await api("/api/admin/identity").catch(() => null);
+    pwResets = await api("/api/admin/password-resets").catch(() => null);
   } catch (e) { box.innerHTML = esc(e.message); return; }
   const foundingHTML = founding ? (() => {
     const st = founding.stats, prog = founding.program;
@@ -1354,6 +1418,23 @@ async function loadAdminBox() {
     </form>
     <div id="identity-code-box"></div>
   </div>` : "";
+  const pwResetHTML = pwResets ? `<div class="card" style="margin-bottom:16px">
+    <h3 style="margin:0 0 8px;color:var(--plum)">🔐 طلبات استرجاع كلمة المرور (${arNum(pwResets.requests.filter(r => r.status === "pending").length)} بانتظار الاعتماد)</h3>
+    <p class="hint" style="color:var(--muted)">البائعة ترسل رمزها من بريد حسابها إلى support@byyassmin.com. افتحي بريد الدعم، تأكدي أن الرسالة من بريد حسابها نفسه، ثم اكتبي الرمز الوارد فيها هنا للاعتماد. الرمز لا يظهر في هذه الشاشة أبدًا، وبعد الاعتماد عندها ٣٠ دقيقة لتعيين كلمة مرور جديدة.</p>
+    ${pwResets.requests.length ? pwResets.requests.map(r => `<div class="order">
+      <div class="head"><span class="no">🔐 ${esc(r.storeName)}</span>
+        <span class="status ${r.status === "approved" ? "st-delivered" : "st-new"}">${r.status === "approved" ? "معتمد — بانتظار تعيين كلمة جديدة" : "بانتظار اعتمادك"}</span>
+        <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${fmtDate(r.requestedAt)}</span></div>
+      <div class="hint">بريد الحساب: <b dir="ltr">${esc(r.email)}</b> · رابط المتجر: ${esc(r.slug)} · ينتهي ${fmtDate(r.expiresAt)}</div>
+      ${r.status === "pending" ? `<form class="form" data-pwreset="${esc(r.email)}" style="margin-top:8px">
+        <div class="field"><label>الرمز الوارد في رسالتها من بريد حسابها</label>
+          <input name="code" required inputmode="numeric" maxlength="6" dir="ltr" style="text-align:center;letter-spacing:4px" placeholder="000000"></div>
+        <div class="acts">
+          <button class="btn small primary" type="submit">✅ اعتماد الاسترجاع</button>
+          <button class="btn small danger" type="button" data-pwreset-reject="${esc(r.email)}">رفض الطلب</button>
+        </div></form>` : ""}
+    </div>`).join("") : `<div class="empty"><div class="eic">🔐</div><p>لا طلبات استرجاع كلمة مرور الآن.</p></div>`}
+  </div>` : "";
   const pending = data.requests.filter(r => r.status === "pending");
   const decided = data.requests.filter(r => r.status !== "pending");
   const reqHTML = r => `<div class="order">
@@ -1372,6 +1453,7 @@ async function loadAdminBox() {
   box.className = "";
   box.innerHTML = `
     ${identityHTML}
+    ${pwResetHTML}
     ${foundingHTML}
     <div class="card" style="margin-bottom:16px">
       <h3 style="margin:0 0 8px;color:var(--plum)">بيانات التحويل التي تراها البائعات</h3>
@@ -1414,7 +1496,23 @@ async function loadAdminBox() {
     ${(moderation.audit || []).length ? `<h3 style="color:var(--plum)">سجل حذف الإعلانات المخالفة</h3>
       <div class="card">${moderation.audit.slice(0, 30).map(e => `<div class="goal-row"><span>حذف «${esc(e.productName || "")}» من ${esc(e.storeName || "")} — ${esc(e.reason || "")}${e.note ? " · " + esc(e.note) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}
     ${(data.audit || []).length ? `<h3 style="color:var(--plum)">سجل القرارات</h3>
-      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية","orphan-cleaned":"تنظيف طلب محذوف","founding-claim":"طلب مؤسِّسة","founding-approved":"قبول مؤسِّسة","founding-rejected":"رفض مؤسِّسة","founding-waitlist":"انتظار مؤسِّسة","founding-settings":"إعدادات المؤسِّسات","referral-reward":"مكافأة إحالة","identity-update":"تحديث اسم/بيانات المسؤول","identity-email-request":"طلب تغيير بريد المسؤول","identity-email-changed":"تغيّر بريد المسؤول"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
+      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية","orphan-cleaned":"تنظيف طلب محذوف","founding-claim":"طلب مؤسِّسة","founding-approved":"قبول مؤسِّسة","founding-rejected":"رفض مؤسِّسة","founding-waitlist":"انتظار مؤسِّسة","founding-settings":"إعدادات المؤسِّسات","referral-reward":"مكافأة إحالة","identity-update":"تحديث اسم/بيانات المسؤول","identity-email-request":"طلب تغيير بريد المسؤول","identity-email-changed":"تغيّر بريد المسؤول","password-reset-request":"طلب استرجاع كلمة مرور","password-reset-approved":"اعتماد استرجاع كلمة مرور","password-reset-rejected":"رفض استرجاع كلمة مرور","password-reset-completed":"اكتمل استرجاع كلمة مرور"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
+  box.querySelectorAll("[data-pwreset]").forEach(f => f.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api("/api/admin/password-resets/decision", { method: "POST",
+        body: { email: f.dataset.pwreset, decision: "approved", code: new FormData(f).get("code") } });
+      toast("اعتُمد طلب الاسترجاع، عندها ٣٠ دقيقة لتعيين كلمة مرور جديدة 🌸"); loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  });
+  box.querySelectorAll("[data-pwreset-reject]").forEach(b => b.onclick = async () => {
+    if (!confirm("رفض طلب استرجاع كلمة المرور هذا؟")) return;
+    try {
+      await api("/api/admin/password-resets/decision", { method: "POST",
+        body: { email: b.dataset.pwresetReject, decision: "rejected" } });
+      toast("رُفض طلب الاسترجاع"); loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  });
   box.querySelectorAll("[data-reply]").forEach(f => f.onsubmit = async e => {
     e.preventDefault();
     try { await api("/api/admin/messages/" + f.dataset.reply, { method: "POST",
@@ -1796,6 +1894,7 @@ function route() {
   if (parts[0] === "" ) viewHome();
   else if (parts[0] === "s" && parts[1]) viewStore(parts[1]);
   else if (parts[0] === "login") viewLogin();
+  else if (parts[0] === "forgot") viewForgot();
   else if (parts[0] === "register") viewRegister();
   else if (parts[0] === "dashboard") viewDashboard(parts[1] || "overview");
   else viewHome();

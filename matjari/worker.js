@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.1.1";
+const VERSION = "matjari-v1.1.2";
 /* CORS: only the app's own origins may call the API from a browser.
    Bearer tokens (not cookies) are used, so CSRF does not apply, but an
    open "*" let any website drive login/order attempts from visitors'
@@ -345,6 +345,11 @@ async function sweepOrphans(env) {
         else removed.reports++;
       }
       if (keep.length !== reports.length) await putJSON(env, "reports", keep);
+    }
+    for (const email of await pwResetIndex(env)) {
+      const rec = await getJSON(env, "pwreset:" + email);
+      if (!rec || Date.parse(rec.expiresAt) < now || !(await getJSON(env, "seller:" + email)))
+        await pwResetRemove(env, email);
     }
     /* Anonymize audit entries pointing at stores that no longer exist. */
     for (const key of ["subaudit", "modaudit"]) {
@@ -692,6 +697,46 @@ async function checkPlanNotices(env, store) {
   } catch (e) { console.error("plan notices failed"); }
 }
 
+/* ---- password recovery by email (v1.1.2) ----
+   No outbound email service is configured on the domain yet (Cloudflare
+   Email Routing only receives/forwards; Email Sending needs a paid
+   Workers plan + an onboarded sending subdomain). Until an EMAIL
+   binding exists, recovery proves mailbox ownership the same way the
+   admin email change does: the seller requests a 6-digit code in the
+   app, sends it FROM her account email to support@byyassmin.com, and
+   إدارة المتجر approves in the admin queue by typing the code from
+   that email (the server stores only its hash and never shows it to
+   the admin). Once approved she has 30 minutes to set a new password
+   with the code. If an EMAIL binding is added later, the code is
+   emailed automatically and no admin approval is needed — same
+   endpoints, same UI. */
+const PWRESET_PENDING_MS = 24 * 60 * 60 * 1000;
+const PWRESET_APPROVED_MS = 30 * 60 * 1000;
+function pwResetCode() {
+  const n = crypto.getRandomValues(new Uint32Array(1))[0] % 1000000;
+  return String(n).padStart(6, "0");
+}
+async function pwResetIndex(env) { return (await getJSON(env, "pwreset-index")) || []; }
+async function pwResetSave(env, rec) {
+  await putJSON(env, "pwreset:" + rec.email, rec);
+  const idx = await pwResetIndex(env);
+  if (!idx.includes(rec.email)) { idx.push(rec.email); await putJSON(env, "pwreset-index", idx.slice(-200)); }
+}
+async function pwResetRemove(env, email) {
+  await env.MATJARI.delete("pwreset:" + email);
+  const idx = await pwResetIndex(env);
+  if (idx.includes(email)) await putJSON(env, "pwreset-index", idx.filter(e => e !== email));
+}
+async function sendRecoveryEmail(env, email, code) {
+  if (!env.EMAIL || !env.EMAIL.send) return false;
+  try {
+    await env.EMAIL.send({ to: email, from: "support@byyassmin.com",
+      subject: "رمز استرجاع كلمة مرور متجري",
+      text: "رمز استرجاع كلمة مرور حسابك في متجري هو: " + code + "\nأدخليه في صفحة «نسيت كلمة المرور» مع كلمة مرور جديدة خلال ٣٠ دقيقة.\nإن لم تطلبي الاسترجاع فتجاهلي هذه الرسالة، كلمة مرورك لم تتغير." });
+    return true;
+  } catch (e) { console.error("recovery email send failed"); return false; }
+}
+
 async function publicStoreFull(env, store, ownerView = false) {
   const orders = (await getJSON(env, "orders:" + store.slug)) || [];
   const trust = computeTrust(store, orders);
@@ -981,6 +1026,90 @@ async function handle(env, req) {
     return json({ ok: true, token, store: store ? publicStore(store, true) : null });
   }
 
+  // ---- password recovery by email (v1.1.2) ----
+  if (path === "/api/password/forgot" && req.method === "POST") {
+    const email = clean(body.email, 120).toLowerCase();
+    const ip = req.headers.get("cf-connecting-ip") || "unknown";
+    if (!await rateLimit(env, "pwforgot-ip:" + ip, 10, 60 * 60) ||
+        !await rateLimit(env, "pwforgot:" + email + ":" + ip, 3, 60 * 60))
+      return err("طلبات استرجاع كثيرة، انتظري ساعة ثم حاولي من جديد", 429);
+    const seller = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      ? await getJSON(env, "seller:" + email) : null;
+    const code = pwResetCode();
+    let mode = "manual";
+    if (seller) {
+      const store = await loadStore(env, seller.slug);
+      const rec = { email, slug: seller.slug, storeName: store ? store.name : "",
+        codeHash: await sha256hex(code + ":" + email), status: "pending",
+        attempts: 0, requestedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + PWRESET_PENDING_MS).toISOString() };
+      if (await sendRecoveryEmail(env, email, code)) {
+        mode = "email"; rec.status = "approved";
+        rec.approvedAt = rec.requestedAt;
+        rec.expiresAt = new Date(Date.now() + PWRESET_APPROVED_MS).toISOString();
+      }
+      await pwResetSave(env, rec);
+      await auditLog(env, { action: "password-reset-request", slug: seller.slug, storeName: rec.storeName });
+      await notifyAdmins(env, { kind: "password-reset-request",
+        title: "🔐 طلب استرجاع كلمة مرور",
+        body: "طلبت صاحبة متجر «" + rec.storeName + "» استرجاع كلمة مرورها" +
+          (mode === "email" ? " وأُرسل الرمز إلى بريدها." : ". ستُرسل رمزها من بريد حسابها إلى support@byyassmin.com؛ تحققي منه في تبويب الإدارة واعتمدي الطلب."),
+        url: "#/dashboard/admin", eventKey: "pwreset:" + email + ":" + rec.requestedAt });
+    }
+    /* Same response whether or not the email is registered: the code
+       shown in manual mode is a decoy for unknown emails and proves
+       nothing until إدارة المتجر matches it against an email sent
+       from the account mailbox. */
+    return json({ ok: true, mode, code: mode === "manual" ? code : undefined,
+      message: mode === "email"
+        ? "إن كان هذا البريد مسجلًا في متجري فقد أُرسل إليه رمز استرجاع من ٦ أرقام، أدخليه مع كلمة مرور جديدة خلال ٣٠ دقيقة."
+        : "إن كان هذا البريد مسجلًا في متجري فهذا رمز الاسترجاع: أرسليه من بريد حسابك نفسه إلى support@byyassmin.com بعنوان «استرجاع كلمة مرور متجري»، وبعد اعتماد إدارة المتجر أدخليه هنا مع كلمة مرور جديدة. الطلب صالح ٢٤ ساعة، وبعد الاعتماد عندك ٣٠ دقيقة." });
+  }
+  if (path === "/api/password/reset" && req.method === "POST") {
+    const email = clean(body.email, 120).toLowerCase();
+    const ip = req.headers.get("cf-connecting-ip") || "unknown";
+    if (!await rateLimit(env, "pwreset:" + email + ":" + ip, 10, 60 * 15))
+      return err("محاولات كثيرة، انتظري ١٥ دقيقة ثم حاولي", 429);
+    const password = String(body.password || "");
+    if (password.length < 8) return err("كلمة المرور الجديدة ٨ أحرف على الأقل");
+    const generic = () => err("الرمز غير صحيح أو انتهت صلاحيته أو لم تعتمد إدارة المتجر طلبك بعد. تأكدي من الرمز، وإن أرسلتِه من بريدك انتظري الاعتماد ثم حاولي.", 401);
+    const rec = await getJSON(env, "pwreset:" + email);
+    if (!rec) return generic();
+    if (Date.parse(rec.expiresAt) < Date.now()) { await pwResetRemove(env, email); return generic(); }
+    if (rec.status !== "approved") return generic();
+    if (!timingSafeEqual(await sha256hex(clean(body.code, 10) + ":" + email), rec.codeHash)) {
+      rec.attempts = (rec.attempts || 0) + 1;
+      if (rec.attempts >= 5) await pwResetRemove(env, email);
+      else await putJSON(env, "pwreset:" + email, rec);
+      return generic();
+    }
+    const seller = await getJSON(env, "seller:" + email);
+    if (!seller) { await pwResetRemove(env, email); return generic(); }
+    seller.salt = randomHex(16);
+    seller.iterations = PBKDF2_ITERATIONS;
+    seller.passHash = await hashPassword(password, seller.salt);
+    seller.passwordChangedAt = new Date().toISOString();
+    await putJSON(env, "seller:" + email, seller);
+    await pwResetRemove(env, email);
+    /* Revoke every session: whoever held the old password is out. */
+    const sessListed = await env.MATJARI.list({ prefix: "session:" });
+    for (const k of sessListed.keys) {
+      const sess = await getJSON(env, k.name);
+      if (sess && sess.email === email) await env.MATJARI.delete(k.name);
+    }
+    await env.MATJARI.delete("rl:" + await sha256hex("loginfail:" + email + ":" + ip));
+    await auditLog(env, { action: "password-reset-completed", slug: seller.slug, storeName: rec.storeName });
+    await notifyAccount(env, email, { kind: "password-reset-completed",
+      title: "✅ تغيّرت كلمة مرور حسابك",
+      body: "تم استرجاع كلمة مرور متجرك وتعيين كلمة جديدة، وأُلغيت كل جلسات الدخول السابقة. إن لم تكوني أنت فراسلي support@byyassmin.com فورًا.",
+      url: "#/login", eventKey: "pwreset-done:" + email + ":" + seller.passwordChangedAt });
+    await notifyAdmins(env, { kind: "password-reset-completed",
+      title: "✅ اكتمل استرجاع كلمة مرور",
+      body: "عيّنت صاحبة متجر «" + rec.storeName + "» كلمة مرور جديدة وأُلغيت جلساتها السابقة.",
+      url: "#/dashboard/admin", eventKey: "pwreset-done-admin:" + email + ":" + seller.passwordChangedAt }, email);
+    return json({ ok: true, message: "تم تعيين كلمة مرورك الجديدة 🌸 سجّلي دخولك بها الآن." });
+  }
+
   // ---- authenticated seller ----
   const seller = await authSeller(env, req);
   if (path.startsWith("/api/") && !seller) return err("سجّل دخولك أولًا", 401);
@@ -1024,6 +1153,7 @@ async function handle(env, req) {
     await putJSON(env, "modaudit", modlog.map(e =>
       e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
     await env.MATJARI.delete("emailchange:" + seller.email);
+    await pwResetRemove(env, seller.email);
     await env.MATJARI.delete("store:" + seller.slug);
     await env.MATJARI.delete("orders:" + seller.slug);
     await env.MATJARI.delete("ratings:" + seller.slug);
@@ -1425,6 +1555,7 @@ async function handle(env, req) {
       rec.emailChangedAt = new Date().toISOString();
       await putJSON(env, "seller:" + newEmail, rec);
       await env.MATJARI.delete("seller:" + oldEmail);
+      await pwResetRemove(env, oldEmail);
       store.owner = newEmail;
       await saveStore(env, store);
       const adminIdx = (await getJSON(env, "admin-emails")) || [];
@@ -1460,6 +1591,56 @@ async function handle(env, req) {
         body: "صار بريد دخولك " + newEmail + "، وأُلغيت جلساتك الأخرى. صلاحية الإدارة ومتجرك وقوائمك كما هي، وتظهرين للمستخدمين باسم «إدارة المتجر» فقط.",
         url: "#/dashboard/admin", eventKey: "identity-email-changed:" + newEmail + ":" + rec.emailChangedAt });
       return json({ ok: true, email: newEmail });
+    }
+
+    /* ---- password-reset queue (v1.1.2): approve only against the code
+       in an email sent from the account mailbox to support. The code
+       itself is never shown here; the admin types what she received. */
+    if (path === "/api/admin/password-resets" && req.method === "GET") {
+      const requests = [];
+      for (const email of await pwResetIndex(env)) {
+        const rec = await getJSON(env, "pwreset:" + email);
+        if (!rec || Date.parse(rec.expiresAt) < Date.now()) { await pwResetRemove(env, email); continue; }
+        requests.push({ email: rec.email, slug: rec.slug, storeName: rec.storeName,
+          status: rec.status, requestedAt: rec.requestedAt, expiresAt: rec.expiresAt,
+          approvedAt: rec.approvedAt || null });
+      }
+      requests.sort((a, b) => String(b.requestedAt).localeCompare(String(a.requestedAt)));
+      return json({ ok: true, requests });
+    }
+    if (path === "/api/admin/password-resets/decision" && req.method === "POST") {
+      const email = clean(body.email, 120).toLowerCase();
+      const rec = await getJSON(env, "pwreset:" + email);
+      if (!rec) return err("طلب الاسترجاع غير موجود أو انتهى", 404);
+      if (Date.parse(rec.expiresAt) < Date.now()) {
+        await pwResetRemove(env, email);
+        return err("انتهت صلاحية طلب الاسترجاع، اطلبي منها تقديم طلب جديد", 409);
+      }
+      if (body.decision === "rejected") {
+        await pwResetRemove(env, email);
+        await auditLog(env, { action: "password-reset-rejected", slug: rec.slug, storeName: rec.storeName });
+        if (email !== seller.email) await notifyAccount(env, email, { kind: "password-reset-rejected",
+          title: "طلب استرجاع كلمة المرور لم يُعتمد",
+          body: "لم تعتمد إدارة المتجر طلب استرجاع كلمة مرورك. تأكدي أنك أرسلت الرمز من بريد حسابك نفسه إلى support@byyassmin.com، ثم قدّمي طلبًا جديدًا من صفحة «نسيت كلمة المرور».",
+          url: "#/forgot", eventKey: "pwreset-rejected:" + email + ":" + rec.requestedAt });
+        return json({ ok: true, rejected: true });
+      }
+      if (body.decision !== "approved") return err("قرار غير صحيح");
+      if (rec.status === "approved")
+        return err("هذا الطلب معتمد من قبل، وبانتظار تعيينها كلمة مرور جديدة", 409);
+      if (!timingSafeEqual(await sha256hex(clean(body.code, 10) + ":" + email), rec.codeHash))
+        return err("الرمز لا يطابق طلبها. تأكدي أن الرسالة وصلت من بريد حسابها نفسه وأن الرمز مكتوب كما أرسلته.", 401);
+      rec.status = "approved";
+      rec.approvedAt = new Date().toISOString();
+      rec.expiresAt = new Date(Date.now() + PWRESET_APPROVED_MS).toISOString();
+      rec.attempts = 0;
+      await putJSON(env, "pwreset:" + email, rec);
+      await auditLog(env, { action: "password-reset-approved", slug: rec.slug, storeName: rec.storeName });
+      if (email !== seller.email) await notifyAccount(env, email, { kind: "password-reset-approved",
+        title: "✅ اعتُمد طلب استرجاع كلمة مرورك",
+        body: "تحققت إدارة المتجر من بريدك. افتحي صفحة «نسيت كلمة المرور» وأدخلي رمزك مع كلمة مرور جديدة خلال ٣٠ دقيقة.",
+        url: "#/forgot", eventKey: "pwreset-approved:" + email + ":" + rec.approvedAt });
+      return json({ ok: true, approved: true, expiresAt: rec.expiresAt });
     }
     if (path === "/api/admin/subscriptions" && req.method === "GET") {
       await sweepOrphans(env);

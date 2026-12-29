@@ -17,6 +17,7 @@ h1{color:#5a3350}h2{color:#a63d63;margin-top:28px}a{color:#a63d63}
 <h2>ما البيانات التي نجمعها؟</h2>
 <ul>
 <li><b>حساب البائعة:</b> البريد الإلكتروني وكلمة مرور محفوظة بصيغة مشفرة (لا نرى كلمة المرور نفسها).</li>
+<li><b>استرجاع كلمة المرور:</b> عند طلب الاسترجاع يُحفظ رمز مؤقت بصيغة مشفرة وتاريخ الطلب وحالته، وتتحقق إدارة المتجر من رسالة ترسلها البائعة من بريد حسابها إلى بريد الدعم قبل الاعتماد، ويُحذف الرمز بعد تعيين كلمة مرور جديدة أو انتهاء صلاحيته أو حذف الحساب، وتُلغى جلسات الدخول السابقة عند الاسترجاع.</li>
 <li><b>بيانات المتجر:</b> اسم المتجر ووصفه ورقم واتساب والولاية ورسوم التوصيل وصور المنتجات والشعار والغلاف والصورة الشخصية التي ترفعها البائعة، وتظهر الصورة الشخصية لزبونات متجرها.</li>
 <li><b>إشراف الإعلانات:</b> إذا حذفت إدارة المتجر إعلانًا مخالفًا، يُحفظ سجل إداري داخلي (المتجر والمنتج وسبب الحذف وتاريخه) لا تراه إلا الإدارة، ويصل البائعة إشعار بالسبب داخل التطبيق.</li>
 <li><b>مراسلة الإدارة:</b> رسائل البائعة لإدارة المتجر وردود الإدارة محفوظة في حسابها، تدخل في تنزيل بياناتها وتُحذف مع حذف حسابها، ولا يراها غيرها وإدارة المتجر.</li>
@@ -44,6 +45,7 @@ h1{color:#5a3350}h2{color:#a63d63;margin-top:28px}a{color:#a63d63}
 <h2>Data we collect</h2>
 <ul>
 <li><b>Seller account:</b> email and a hashed password (we never see the password itself).</li>
+<li><b>Password recovery:</b> a temporary hashed recovery code, its request time and status are stored; the platform admin verifies an email sent from the account mailbox to support before approving, the code is deleted after a successful reset, expiry, or account deletion, and previous sign-in sessions are revoked on reset.</li>
 <li><b>Store data:</b> store name, description, WhatsApp number, wilayat, delivery fee, and product/logo/cover/profile photos the seller uploads; the profile photo is shown to her store's customers.</li>
 <li><b>Ratings &amp; badges:</b> product star ratings tied to a real order and the customer's phone (the phone is stored hashed to prevent duplicate ratings), plus achievement badges and account verification computed from store activity (order count, rating average, profile completeness) and shown on the store page.</li>
 <li><b>Push notifications:</b> if a seller or the platform admin enables them, her device push subscription (browser endpoint and keys) is stored only to send order, message and subscription-decision alerts to her — never for tracking or ads. She can disable them in Store Settings anytime; device subscriptions are deleted with her account, and in-app notices remain available without push.</li>
