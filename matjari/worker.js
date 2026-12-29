@@ -1611,7 +1611,7 @@ async function handle(env, req) {
     if (path === "/api/admin/password-resets/decision" && req.method === "POST") {
       const email = clean(body.email, 120).toLowerCase();
       const rec = await getJSON(env, "pwreset:" + email);
-      if (!rec) return err("طلب الاسترجاع غير موجود أو انتهى", 404);
+      if (!rec) return err("طلب الاسترجاع غير موجود أو انتهى. إن وصلتك رسالتها للتو فحدّثي القائمة وحاولي بعد دقيقة.", 404);
       if (Date.parse(rec.expiresAt) < Date.now()) {
         await pwResetRemove(env, email);
         return err("انتهت صلاحية طلب الاسترجاع، اطلبي منها تقديم طلب جديد", 409);
