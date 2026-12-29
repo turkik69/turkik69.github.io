@@ -23,7 +23,7 @@ async function sha256hex(s) {
   const b = await crypto.subtle.digest("SHA-256", enc.encode(s));
   return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
-const PBKDF2_ITERATIONS = 210000;
+const PBKDF2_ITERATIONS = 100000; /* Cloudflare Workers cap */
 async function hashPassword(password, salt, iterations = PBKDF2_ITERATIONS) {
   const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" }, key, 256);
