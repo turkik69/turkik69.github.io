@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.0.12";
+const VERSION = "1.1.0";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -158,6 +158,7 @@ function trustLineHTML(store) {
   return `<div class="trust-line">
     <span class="trust-stars">${starsRow(t.rating.avg, t.rating.count)}</span>
     ${t.verified ? `<span class="badge-chip verified">✓ حساب موثّق</span>` : ""}
+    ${t.founding ? `<span class="badge-chip founding" title="من أول بائعات متجري المؤسِّسات">🌱 عضوة مؤسِّسة</span>` : ""}
     ${t.membership ? `<span class="badge-chip membership ${t.membership.tier}" title="عضوية مدفوعة، منفصلة عن التوثيق المكتسب">${t.membership.icon} ${esc(t.membership.label)}</span>` : ""}
     ${badges}
   </div>`;
@@ -231,6 +232,27 @@ function compressAvatar(file, cb) {
 }
 
 /* ---------- Landing ---------- */
+const arNum = n => Number(n || 0).toLocaleString("ar-OM");
+function foundingBannerHTML(f, hasAccount) {
+  if (!f) return "";
+  if (!f.open)
+    return `<section class="founding-banner"><h2>🌱 عرض العضوات المؤسِّسات</h2>
+      <p>اكتملت مقاعد المؤسِّسات أو انتهت مدة العرض. الباقة المجانية متاحة دائمًا، وأسبوع فضي تجريبي بريال واحد.</p></section>`;
+  return `<section class="founding-banner">
+    <span class="badge">عرض الإطلاق حتى ${fmtDate(f.endsAt)}</span>
+    <h2>🌱 كوني من العضوات المؤسِّسات لمتجري</h2>
+    <p class="founding-seats">بقي <b>${arNum(f.seatsLeft)}</b> مقعدًا من ${arNum(f.cap)}</p>
+    <p>أول ${arNum(f.cap)} بائعة: <b>عضوية فضية مجانية ٣ أشهر</b> (٢٥ منتجًا نشطًا ومنتجان مميزان)،
+    وشارة «🌱 عضوة مؤسِّسة» دائمة على متجرك، وخصم ٥٠٪ على أول شهر فضي مدفوع بعدها.
+    القبول حتى ${arNum(f.weeklyPace)} بائعات أسبوعيًا، والباقيات في قائمة انتظار.</p>
+    <p><b>شرط الفعالية الحقيقية:</b> أكملي متجرك (صورة ووصف و٥ منتجات على الأقل) قبل احتساب المقعد وتفعيل الفضية،
+    وشاركي رابط متجرك، وأرسلي ملاحظاتك الصريحة بعد أسبوعين ورأيًا قصيرًا إن رضيتِ.
+    إن لم يكتمل متجرك خلال ٧ أيام من التقديم حُرّر المقعد لبائعة أخرى.</p>
+    ${hasAccount
+      ? `<a class="btn primary" href="#/dashboard/plans">انضمي للمؤسِّسات من تبويب الاشتراك</a>`
+      : `<a class="btn primary" href="#/register?founding=1">افتحي متجرك وانضمي للمؤسِّسات 🌱</a>`}
+  </section>`;
+}
 async function viewHome() {
   app.innerHTML = `
   <section class="hero">
@@ -244,6 +266,7 @@ async function viewHome() {
       <a class="btn ghost" href="#/s/demo">جرّبي المتجر التجريبي</a>
     </div>
   </section>
+  <div id="founding-slot"></div>
   <h2 class="section-title">كيف يشتغل؟</h2>
   <p class="section-sub">ثلاث خطوات، وطلباتك تصل واتساب مرتبة.</p>
   <div class="steps">
@@ -265,6 +288,10 @@ async function viewHome() {
   <p class="section-sub">متجر تجريبي بمنتجات عيّنة: تصفحي، أضيفي للسلة، واطلبي، وشوفي الفاتورة.</p>
   <div id="demo-preview" class="loading">جارٍ تحميل المتجر التجريبي…</div>
   ${footer()}`;
+  try {
+    const { founding } = await api("/api/founding");
+    document.getElementById("founding-slot").innerHTML = foundingBannerHTML(founding, hasStore());
+  } catch {}
   try {
     const { store } = await api("/api/store/demo");
     document.getElementById("demo-preview").outerHTML =
@@ -556,6 +583,9 @@ function viewLogin() {
 }
 function viewRegister() {
   if (hasStore()) { location.hash = "#/dashboard"; return; }
+  const q = new URLSearchParams((location.hash.split("?")[1] || ""));
+  const refCode = (q.get("ref") || "").toLowerCase();
+  const foundingIntent = q.get("founding") === "1";
   app.innerHTML = `<div style="max-width:560px;margin:26px auto">
     <div class="card" style="padding:26px">
       <h1 style="margin:0 0 4px;color:var(--plum)">افتحي متجرك 🧺</h1>
@@ -588,6 +618,18 @@ function viewRegister() {
           <label class="switch"><input type="checkbox" name="pickupMapPublic"> إظهار الرابط في صفحة المتجر لكل الزائرات</label>
           <div class="hint">بدون تفعيل هذا الخيار لا يظهر الرابط في صفحة متجرك، بل عند إتمام الطلب فقط لمن اختارت الاستلام.</div></div>
         <div class="field"><label>وصف قصير للمتجر</label><input name="tagline" placeholder="حلويات منزلية تُصنع عند الطلب"></div>
+        ${foundingIntent ? `<div class="founding-terms">
+          <b>🌱 الانضمام للعضوات المؤسِّسات</b>
+          <p>فضية مجانية ٣ أشهر وشارة مؤسِّسة دائمة وخصم ٥٠٪ على أول شهر مدفوع، مقابل فعالية حقيقية:
+          إكمال متجرك (صورة ووصف و٥ منتجات) قبل احتساب المقعد، مشاركة رابط متجرك،
+          وملاحظات صريحة بعد أسبوعين ورأي قصير إن رضيتِ. المقعد يُحرَّر إن لم يكتمل متجرك خلال ٧ أيام،
+          والقبول حتى ١٠ بائعات أسبوعيًا والباقيات انتظار.</p>
+          <label class="switch"><input type="checkbox" name="foundingAgree" checked> أوافق على شروط المؤسِّسات وأقدّم طلبي بعد إنشاء متجري</label>
+          <label class="switch"><input type="checkbox" name="foundingShared"> سأشارك رابط متجري مع زبوناتي</label>
+        </div>` : ""}
+        <div class="field"><label>رمز دعوة بائعة (اختياري)</label>
+          <input name="ref" dir="ltr" style="text-align:left" value="${esc(refCode)}" placeholder="referral-code">
+          <div class="hint">إن دعتك بائعة في متجري فاتركي رمزها هنا: عند إكمال متجرك (صورة ووصف و٥ منتجات) تحصلان معًا على شهر فضي مجاني.</div></div>
         <div class="field"><label>البريد الإلكتروني *</label><input name="email" type="email" required autocomplete="email"></div>
         <div class="field"><label>كلمة المرور *</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
           <div class="hint">٦ أحرف على الأقل.</div></div>
@@ -606,9 +648,19 @@ function viewRegister() {
         deliveryNote: fd.get("deliveryNote"), pickupNote: fd.get("pickupNote"),
         pickupMapUrl: fd.get("pickupMapUrl"), pickupMapPublic: !!fd.get("pickupMapPublic"),
         email: fd.get("email"), password: fd.get("password"), category: fd.get("category"),
+        ref: fd.get("ref"),
       }});
       setSession(res.token, res.store && res.store.slug);
-      renderTopbar(); toast("مبارك! متجرك جاهز، أضيفي أول منتج 🌸"); location.hash = "#/dashboard";
+      renderTopbar();
+      if (foundingIntent && fd.get("foundingAgree")) {
+        try {
+          const claim = await api("/api/founding/claim", { method: "POST",
+            body: { agree: true, sharedLink: !!fd.get("foundingShared") } });
+          toast(claim.message);
+          location.hash = "#/dashboard/plans"; return;
+        } catch (err) { toast(err.message, true); }
+      }
+      toast("مبارك! متجرك جاهز، أضيفي أول منتج 🌸"); location.hash = "#/dashboard";
     } catch (err) { toast(err.message, true); }
   };
 }
@@ -625,6 +677,63 @@ const PLAN_DEFS = [
 ];
 const planLabel = id => ({ free: "المجانية", silver: "العضوية الفضية", gold: "العضوية الذهبية", trial: "أسبوع تجريبي فضي" })[id] || id;
 const fmtDate = iso => iso ? new Date(iso).toLocaleDateString("ar-OM", { dateStyle: "medium" }) : "";
+function foundingChecklistHTML(c) {
+  if (!c) return "";
+  const row = (ok, label) => `<div class="goal-row"><span>${ok ? "✅" : "⬜"} ${label}</span></div>`;
+  return `<div class="founding-check">
+    ${row(c.photo, "صورة للمتجر (شخصية أو شعار)")}
+    ${row(c.description, "وصف قصير للمتجر")}
+    ${row(c.products >= 5, "٥ منتجات على الأقل — عندك الآن " + arNum(c.products))}
+  </div>`;
+}
+function foundingCardHTML(me) {
+  const fd = me.founding || {};
+  const f = fd.program, mine = fd.mine;
+  if (!f) return "";
+  let inner = "";
+  if (mine && mine.status === "approved") {
+    inner = `<p><b>🌱 أنت عضوة مؤسِّسة${mine.seatNo ? " — مقعد رقم " + arNum(mine.seatNo) : ""}</b>، وشارتك ظاهرة على متجرك دائمًا.
+      فضيتك المجانية حتى ${fmtDate(mine.silverExpiresAt)}، وبعدها خصم ٥٠٪ على أول شهر فضي مدفوع (٢٫٥٠٠ ر.ع بدل ٥)
+      ${fd.discountEligible ? "— <b>الخصم جاهز الآن عند اختيار الفضية تحت</b>" : "يُفعَّل قرب انتهاء فترتك"}.
+      شاركي رابط متجرك، وملاحظاتك الصريحة بعد أسبوعين تساعدنا نبني متجري معك.</p>
+      ${foundingChecklistHTML(fd.checklist)}`;
+  } else if (mine && ["pending", "waitlist"].includes(mine.status)) {
+    inner = `<p><b>${mine.status === "waitlist" ? "🌱 أنت في قائمة انتظار المؤسِّسات" : "🌱 طلبك للمؤسِّسات بانتظار قرار إدارة المتجر"}</b>
+      منذ ${fmtDate(mine.claimedAt)}. المقعد والفضية المجانية يُفعَّلان بعد إكمال متجرك وموافقة الإدارة،
+      ويُحرَّر المقعد إن لم يكتمل خلال ٧ أيام من التقديم.</p>
+      ${foundingChecklistHTML(fd.checklist)}`;
+  } else if (mine && mine.status === "released") {
+    inner = `<p>حُرّر مقعدك المؤقت لأن متجرك لم يكتمل خلال ٧ أيام. أكمليه وقدّمي من جديد ما دامت المقاعد متاحة.</p>
+      ${foundingChecklistHTML(fd.checklist)}
+      ${f.open ? `<label class="switch"><input type="checkbox" id="founding-agree"> أوافق على شروط المؤسِّسات: إكمال متجري ومشاركة رابطه وملاحظات صريحة بعد أسبوعين</label>
+      <button class="btn primary" id="founding-claim">انضمي للمؤسِّسات 🌱</button>` : ""}`;
+  } else if (f.open) {
+    inner = `<p class="founding-seats">بقي <b>${arNum(f.seatsLeft)}</b> مقعدًا من ${arNum(f.cap)} حتى ${fmtDate(f.endsAt)}</p>
+      <p>فضية مجانية ٣ أشهر (٢٥ منتجًا ومنتجان مميزان)، شارة «🌱 عضوة مؤسِّسة» دائمة،
+      وخصم ٥٠٪ على أول شهر فضي مدفوع بعدها. القبول حتى ${arNum(f.weeklyPace)} أسبوعيًا والباقيات انتظار.</p>
+      <p><b>شرط الفعالية الحقيقية:</b> صورة ووصف و٥ منتجات قبل احتساب المقعد وتفعيل الفضية،
+      مشاركة رابط متجرك، ملاحظات صريحة بعد أسبوعين ورأي قصير إن رضيتِ، والمقعد يُحرَّر إن لم يكتمل متجرك خلال ٧ أيام.</p>
+      ${foundingChecklistHTML(fd.checklist)}
+      <label class="switch"><input type="checkbox" id="founding-agree"> أوافق على شروط المؤسِّسات المذكورة</label>
+      <label class="switch"><input type="checkbox" id="founding-shared"> سأشارك رابط متجري مع زبوناتي</label>
+      <button class="btn primary" id="founding-claim">انضمي للمؤسِّسات 🌱</button>`;
+  } else {
+    inner = `<p>اكتملت مقاعد المؤسِّسات أو انتهت مدة العرض. باقتك المجانية والأسبوع التجريبي متاحان لك.</p>`;
+  }
+  return `<div class="card founding-card"><h3 style="margin:0 0 8px;color:var(--plum)">🌱 العضوات المؤسِّسات</h3>${inner}</div>`;
+}
+function referralCardHTML(me) {
+  const r = me.referral || {};
+  const link = location.origin + location.pathname + "#/register?ref=" + encodeURIComponent(r.code || "");
+  return `<div class="card founding-card"><h3 style="margin:0 0 8px;color:var(--plum)">🎁 ادعي بائعة واكسبا معًا</h3>
+    <p>شاركي رابط دعوتك مع صاحبة نشاط منزلي: إذا فتحت متجرها وأكملته (صورة ووصف و٥ منتجات)
+    حصلتما معًا على <b>شهر فضي مجاني</b> لكل واحدة. دعوتِ حتى الآن ${arNum(r.invited)}، وكُوفئت ${arNum(r.rewarded)} مرة.</p>
+    <div class="linkbox"><span style="flex:1" dir="ltr">${esc(link)}</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn primary small" id="copy-referral">نسخ رابط الدعوة</button>
+      <button class="btn dark small" id="share-referral">مشاركة الدعوة</button>
+    </div></div>`;
+}
 function planBannerHTML(me) {
   const p = me.plan;
   if (!p) return "";
@@ -760,6 +869,8 @@ async function viewDashboard(tab = "overview") {
         ${p.tier === "gold" ? `<span class="badge-chip membership gold">👑 عضوية ذهبية</span>`
           : p.tier === "silver" ? `<span class="badge-chip membership silver">🥈 عضوية فضية</span>` : ""}
       </div>
+      ${foundingCardHTML(me)}
+      ${referralCardHTML(me)}
       ${pending ? `<div class="plan-banner">⏳ طلبك لباقة ${esc(planLabel(pending.package))} (${omr(pending.amount)}) بانتظار موافقة إدارة المتجر منذ ${fmtDate(pending.createdAt)}. سيُفعَّل اشتراكك فور تأكيد وصول التحويل.</div>` : ""}
       <div class="plans-grid">${PLAN_DEFS.map(def => `
         <div class="card plan-card ${p.tier === def.id && p.state !== "expired" ? "current" : ""} ${def.id === "gold" ? "gold" : ""}">
@@ -922,7 +1033,30 @@ async function viewDashboard(tab = "overview") {
       showInvoice(store, orders.find(x => x.id === b.dataset.invoice)));
   }
   if (tab === "plans") {
-    app.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => subscriptionRequestModal(b.dataset.plan));
+    app.querySelectorAll("[data-plan]").forEach(b => b.onclick = () => subscriptionRequestModal(b.dataset.plan, me));
+    const claimBtn = document.getElementById("founding-claim");
+    if (claimBtn) claimBtn.onclick = async () => {
+      if (!document.getElementById("founding-agree")?.checked)
+        return toast("وافقي على شروط المؤسِّسات أولًا", true);
+      claimBtn.disabled = true;
+      try {
+        const r = await api("/api/founding/claim", { method: "POST",
+          body: { agree: true, sharedLink: !!document.getElementById("founding-shared")?.checked } });
+        toast(r.message); viewDashboard("plans");
+      } catch (e) { toast(e.message, true); claimBtn.disabled = false; }
+    };
+    const refLink = location.origin + location.pathname + "#/register?ref=" + encodeURIComponent((me.referral || {}).code || "");
+    const copyRef = document.getElementById("copy-referral");
+    if (copyRef) copyRef.onclick = async () => {
+      try { await navigator.clipboard.writeText(refLink); toast("نُسخ رابط دعوتك 🎁"); }
+      catch { toast(refLink); }
+    };
+    const shareRef = document.getElementById("share-referral");
+    if (shareRef) shareRef.onclick = async () => {
+      const text = "افتحي متجرك المنزلي في متجري برابط واحد وطلبات واتساب منظمة، وإن أكملت متجرك حصلنا معًا على شهر فضي مجاني: " + refLink;
+      if (navigator.share) { try { await navigator.share({ text }); } catch {} }
+      else { try { await navigator.clipboard.writeText(text); toast("نُسخت الدعوة، الصقيها أين تريدين 🎁"); } catch { toast(text); } }
+    };
   }
   if (tab === "messages") loadThread();
   if (tab === "admin" && me.isAdmin) loadAdminBox();
@@ -1055,11 +1189,13 @@ async function viewDashboard(tab = "overview") {
   }
 }
 /* ---------- Subscriptions ---------- */
-async function subscriptionRequestModal(pkg) {
-  const def = pkg === "trial"
+async function subscriptionRequestModal(pkg, me) {
+  const base = pkg === "trial"
     ? { label: "الأسبوع التجريبي الفضي", price: 1 }
     : PLAN_DEFS.find(d => d.id === pkg);
-  openModal(`<h2>طلب ${esc(def.label)} — ${omr(def.price)}</h2>
+  const discount = pkg === "silver" && me && me.founding && me.founding.discountEligible;
+  const def = discount ? { ...base, price: 2.5 } : base;
+  openModal(`<h2>طلب ${esc(def.label)} — ${omr(def.price)}${discount ? " 🌱 خصم مؤسِّسات ٥٠٪" : ""}</h2>
     <div class="loading" id="transfer-box">جارٍ جلب بيانات التحويل…</div>`);
   let instructions = "";
   try { instructions = (await api("/api/subscription/transfer-info")).transferInstructions; }
@@ -1145,12 +1281,79 @@ async function loadThread() {
 async function loadAdminBox() {
   const box = document.getElementById("admin-box");
   if (!box) return;
-  let data, inbox = { threads: [] }, moderation = { stores: [], audit: [], reasons: [] };
+  let data, inbox = { threads: [] }, moderation = { stores: [], audit: [], reasons: [] },
+    founding = null, identity = null;
   try {
     data = await api("/api/admin/subscriptions");
     inbox = await api("/api/admin/messages");
     moderation = await api("/api/admin/moderation");
+    founding = await api("/api/admin/founding").catch(() => null);
+    identity = await api("/api/admin/identity").catch(() => null);
   } catch (e) { box.innerHTML = esc(e.message); return; }
+  const foundingHTML = founding ? (() => {
+    const st = founding.stats, prog = founding.program;
+    const statusAr = { pending: "بانتظار القرار", waitlist: "قائمة انتظار", approved: "مؤسِّسة ✓", rejected: "مرفوضة", released: "حُرّر المقعد" };
+    const claimHTML = c => {
+      const k = c.checklist;
+      return `<div class="order">
+        <div class="head"><span class="no">🌱 ${esc(c.storeName)}</span>
+          <span class="status ${c.status === "approved" ? "st-delivered" : c.status === "pending" ? "st-new" : "st-cancelled"}">${statusAr[c.status] || c.status}</span>
+          <span style="margin-inline-start:auto;color:var(--muted);font-size:14px">${fmtDate(c.claimedAt)}</span></div>
+        <div class="hint">رابط المتجر: ${esc(c.slug)}${c.seatNo ? " · مقعد " + arNum(c.seatNo) : ""}${c.silverExpiresAt ? " · فضية مجانية حتى " + fmtDate(c.silverExpiresAt) : ""}${c.converted ? " · تحوّلت لمدفوعة 💰" : ""}</div>
+        <div class="founding-check">
+          <div class="goal-row"><span>${k.photo ? "✅" : "⬜"} صورة المتجر</span><span>${k.description ? "✅" : "⬜"} الوصف</span><span>${k.products >= 5 ? "✅" : "⬜"} المنتجات ${arNum(k.products)}/٥</span></div>
+          <div class="goal-row"><span>📦 طلبات حقيقية: ${arNum(k.orders)}</span><span>${k.sharedLink ? "✅" : "⬜"} شاركت رابطها</span><span>${k.feedback ? "✅" : "⬜"} ملاحظات أسبوعين</span><span>${k.testimonial ? "✅" : "⬜"} رأي قصير</span></div>
+        </div>
+        ${["pending", "waitlist"].includes(c.status) ? `<div class="acts">
+          <button class="btn small primary" data-founding-approve="${esc(c.slug)}" ${k.complete ? "" : "disabled title='متجرها لم يكتمل'"}>✅ قبول وتفعيل فضية ٣ أشهر</button>
+          <button class="btn small ghost" data-founding-wait="${esc(c.slug)}">قائمة انتظار</button>
+          <button class="btn small danger" data-founding-reject="${esc(c.slug)}">رفض</button></div>
+          ${k.complete ? "" : `<div class="hint">لا يُحتسب مقعدها ولا تُفعَّل فضيتها حتى يكتمل متجرها، ويُحرَّر مقعدها تلقائيًا بعد ٧ أيام من التقديم إن بقي ناقصًا.</div>`}` : ""}
+        ${c.status === "approved" ? `<div class="acts">
+          <button class="btn small ghost" data-founding-act="${esc(c.slug)}" data-field="sharedLink" data-on="${k.sharedLink ? 1 : 0}">${k.sharedLink ? "✓ شاركت رابطها" : "تعليم: شاركت رابطها"}</button>
+          <button class="btn small ghost" data-founding-act="${esc(c.slug)}" data-field="feedback" data-on="${k.feedback ? 1 : 0}">${k.feedback ? "✓ وصلت ملاحظاتها" : "تعليم: وصلت ملاحظاتها"}</button>
+          <button class="btn small ghost" data-founding-act="${esc(c.slug)}" data-field="testimonial" data-on="${k.testimonial ? 1 : 0}">${k.testimonial ? "✓ رأي قصير" : "تعليم: رأي قصير"}</button>
+        </div>` : ""}
+      </div>`;
+    };
+    return `<div class="card" style="margin-bottom:16px">
+      <h3 style="margin:0 0 8px;color:var(--plum)">🌱 العضوات المؤسِّسات</h3>
+      <p class="hint" style="color:var(--muted)">بقي <b>${arNum(prog.seatsLeft)}</b> مقعدًا من ${arNum(prog.cap)} حتى ${fmtDate(prog.endsAt)} ·
+      مؤسِّسات ${arNum(st.approved)} (نشطة فضيتهن ${arNum(st.active)}، تحوّلن لمدفوعة ${arNum(st.converted)}) ·
+      بانتظار القرار ${arNum(st.pending)} · انتظار ${arNum(st.waitlist)} ·
+      قُبل هذا الأسبوع ${arNum(st.approvedThisWeek)} من ${arNum(prog.weeklyPace)}</p>
+      <form class="form" id="founding-settings-form">
+        <div class="row2">
+          <div class="field"><label>سقف المؤسِّسات</label><input name="cap" type="number" min="1" max="500" value="${prog.cap}"></div>
+          <div class="field"><label>القبول أسبوعيًا</label><input name="weeklyPace" type="number" min="1" max="100" value="${prog.weeklyPace}"></div>
+        </div>
+        <div class="field"><label>نهاية العرض</label><input name="endsAt" type="date" value="${String(prog.endsAt).slice(0, 10)}"></div>
+        <button class="btn ghost" type="submit">حفظ إعدادات المؤسِّسات</button>
+        <div class="hint">تقدرين تخفضين السقف أي وقت (مثلًا إلى ٣٠) ويتحدث عدّاد المقاعد فورًا، أو تمددين النهاية إن كان الإقبال بطيئًا بدل خفض السقف علنًا.</div>
+      </form>
+      ${founding.claims.length ? founding.claims.map(claimHTML).join("") : `<div class="empty"><div class="eic">🌱</div><p>لا طلبات مؤسِّسات بعد.</p></div>`}
+      ${founding.referrals.length ? `<h4 style="color:var(--plum)">🎁 الإحالات</h4>
+        ${founding.referrals.map(r => `<div class="goal-row"><span>«${esc(r.storeName)}» بدعوة ${esc(r.by)} — ${r.complete ? "متجر مكتمل" : "لم يكتمل بعد"}</span><b>${r.rewarded ? "كُوفئتا ✓" : "بانتظار الإكمال"}</b></div>`).join("")}` : ""}
+    </div>`;
+  })() : "";
+  const identityHTML = identity ? `<div class="card" style="margin-bottom:16px">
+    <h3 style="margin:0 0 8px;color:var(--plum)">🔐 اسم وبيانات وبريد المسؤول</h3>
+    <p class="hint" style="color:var(--muted)">هذه بيانات حساب الإدارة الداخلية فقط؛ المستخدمات يرينك دائمًا باسم «إدارة المتجر» ولا يظهر اسمك أو بريدك لهن أبدًا.
+    بريد الدخول الحالي: <b dir="ltr">${esc(identity.email)}</b>${identity.pendingEmail ? ` · طلب تغيير معلق إلى <b dir="ltr">${esc(identity.pendingEmail)}</b>` : ""}</p>
+    <form class="form" id="identity-form">
+      <div class="field"><label>اسم المسؤول (داخلي)</label><input name="displayName" value="${esc(identity.displayName || "")}" placeholder="الاسم الذي تريدينه لحساب الإدارة"></div>
+      <div class="field"><label>بيانات إضافية (داخلية)</label><input name="details" value="${esc(identity.details || "")}" placeholder="أي بيانات تريدين حفظها مع حساب الإدارة"></div>
+      <div class="field"><label>كلمة المرور الحالية للتأكيد *</label><input name="password" type="password" required autocomplete="current-password"></div>
+      <button class="btn primary" type="submit">حفظ الاسم والبيانات</button>
+    </form>
+    <form class="form" id="identity-email-form" style="margin-top:16px">
+      <div class="field"><label>بريد دخول جديد</label><input name="newEmail" type="email" required placeholder="new-email@example.com"></div>
+      <div class="field"><label>كلمة المرور الحالية للتأكيد *</label><input name="password" type="password" required autocomplete="current-password"></div>
+      <button class="btn ghost" type="submit">طلب رمز تأكيد البريد الجديد</button>
+      <div class="hint">لن يتغير بريدك إلا بعد إدخال رمز التأكيد. صلاحية الإدارة ومتجرك وطلبات الاشتراك والرسائل تنتقل كلها للبريد الجديد، وتُلغى جلساتك الأخرى.</div>
+    </form>
+    <div id="identity-code-box"></div>
+  </div>` : "";
   const pending = data.requests.filter(r => r.status === "pending");
   const decided = data.requests.filter(r => r.status !== "pending");
   const reqHTML = r => `<div class="order">
@@ -1168,6 +1371,8 @@ async function loadAdminBox() {
   </div>`;
   box.className = "";
   box.innerHTML = `
+    ${identityHTML}
+    ${foundingHTML}
     <div class="card" style="margin-bottom:16px">
       <h3 style="margin:0 0 8px;color:var(--plum)">بيانات التحويل التي تراها البائعات</h3>
       <p class="hint" style="color:var(--muted);margin:0 0 10px">تظهر فقط للبائعة المسجلة بعد اختيارها باقة، ولا تُنشر علنًا. اكتبي اسم البنك واسم صاحبة الحساب ورقم الحساب أو الآيبان أو رقم الهاتف للتحويل.</p>
@@ -1209,7 +1414,7 @@ async function loadAdminBox() {
     ${(moderation.audit || []).length ? `<h3 style="color:var(--plum)">سجل حذف الإعلانات المخالفة</h3>
       <div class="card">${moderation.audit.slice(0, 30).map(e => `<div class="goal-row"><span>حذف «${esc(e.productName || "")}» من ${esc(e.storeName || "")} — ${esc(e.reason || "")}${e.note ? " · " + esc(e.note) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}
     ${(data.audit || []).length ? `<h3 style="color:var(--plum)">سجل القرارات</h3>
-      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية","orphan-cleaned":"تنظيف طلب محذوف"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
+      <div class="card">${data.audit.slice(0, 30).map(e => `<div class="goal-row"><span>${esc({request:"طلب جديد",approved:"موافقة",rejected:"رفض",settings:"تحديث بيانات التحويل",promote:"منح صلاحية","orphan-cleaned":"تنظيف طلب محذوف","founding-claim":"طلب مؤسِّسة","founding-approved":"قبول مؤسِّسة","founding-rejected":"رفض مؤسِّسة","founding-waitlist":"انتظار مؤسِّسة","founding-settings":"إعدادات المؤسِّسات","referral-reward":"مكافأة إحالة","identity-update":"تحديث اسم/بيانات المسؤول","identity-email-request":"طلب تغيير بريد المسؤول","identity-email-changed":"تغيّر بريد المسؤول"}[e.action] || e.action)} — ${esc(e.storeName || "")}${e.package ? " · " + esc(planLabel(e.package)) : ""}</span><b>${fmtDate(e.at)}</b></div>`).join("")}</div>` : ""}`;
   box.querySelectorAll("[data-reply]").forEach(f => f.onsubmit = async e => {
     e.preventDefault();
     try { await api("/api/admin/messages/" + f.dataset.reply, { method: "POST",
@@ -1242,6 +1447,94 @@ async function loadAdminBox() {
       body: { transferInstructions: new FormData(e.target).get("transferInstructions") } });
       toast("حُفظت بيانات التحويل 🌸"); }
     catch (err) { toast(err.message, true); }
+  };
+  const foundingSettingsForm = document.getElementById("founding-settings-form");
+  if (foundingSettingsForm) foundingSettingsForm.onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/admin/founding/settings", { method: "PUT", body: {
+        cap: fd.get("cap"), weeklyPace: fd.get("weeklyPace"),
+        endsAt: fd.get("endsAt") ? new Date(fd.get("endsAt") + "T20:00:00Z").toISOString() : undefined } });
+      toast("حُفظت إعدادات المؤسِّسات وتحدّث العدّاد 🌱"); loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  };
+  box.querySelectorAll("[data-founding-approve]").forEach(b => b.onclick = async () => {
+    if (!confirm("قبولها عضوة مؤسِّسة وتفعيل الفضية مجانًا ٣ أشهر؟")) return;
+    try {
+      await api("/api/admin/founding/" + b.dataset.foundingApprove + "/decision",
+        { method: "POST", body: { decision: "approved" } });
+      toast("صارت عضوة مؤسِّسة وفعّلت فضيتها 🌱"); loadAdminBox();
+    } catch (err) {
+      if (/إيقاع قبول/.test(err.message) && confirm(err.message + "\n\nالموافقة استثناءً رغم اكتمال إيقاع الأسبوع؟")) {
+        try {
+          await api("/api/admin/founding/" + b.dataset.foundingApprove + "/decision",
+            { method: "POST", body: { decision: "approved", force: true } });
+          toast("قُبلت استثناءً وفعّلت فضيتها 🌱"); loadAdminBox();
+        } catch (e2) { toast(e2.message, true); }
+      } else toast(err.message, true);
+    }
+  });
+  box.querySelectorAll("[data-founding-wait]").forEach(b => b.onclick = async () => {
+    try {
+      await api("/api/admin/founding/" + b.dataset.foundingWait + "/decision",
+        { method: "POST", body: { decision: "waitlist" } });
+      toast("نُقلت لقائمة الانتظار وأُشعرت"); loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  });
+  box.querySelectorAll("[data-founding-reject]").forEach(b => b.onclick = async () => {
+    const reason = prompt("سبب الرفض كما سيظهر للبائعة:", "لم تكتمل شروط الفعالية الحقيقية بعد");
+    if (reason === null) return;
+    try {
+      await api("/api/admin/founding/" + b.dataset.foundingReject + "/decision",
+        { method: "POST", body: { decision: "rejected", reason } });
+      toast("رُفض الطلب وأُشعرت البائعة"); loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  });
+  box.querySelectorAll("[data-founding-act]").forEach(b => b.onclick = async () => {
+    try {
+      await api("/api/admin/founding/" + b.dataset.foundingAct + "/activity",
+        { method: "POST", body: { [b.dataset.field]: b.dataset.on !== "1" } });
+      loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  });
+  const identityForm = document.getElementById("identity-form");
+  if (identityForm) identityForm.onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api("/api/admin/identity", { method: "PUT", body: {
+        displayName: fd.get("displayName"), details: fd.get("details"),
+        password: fd.get("password") } });
+      toast("حُفظ اسم وبيانات المسؤول 🔐"); loadAdminBox();
+    } catch (err) { toast(err.message, true); }
+  };
+  const identityEmailForm = document.getElementById("identity-email-form");
+  if (identityEmailForm) identityEmailForm.onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      const r = await api("/api/admin/identity/email", { method: "POST", body: {
+        newEmail: fd.get("newEmail"), password: fd.get("password") } });
+      document.getElementById("identity-code-box").innerHTML = `
+        <div class="plan-banner" style="margin-top:12px">${esc(r.message)}
+        ${r.code ? `<div style="font-size:26px;font-weight:800;letter-spacing:4px;margin:8px 0" dir="ltr">${esc(r.code)}</div>` : ""}</div>
+        <form class="form" id="identity-confirm-form" style="margin-top:12px">
+          <div class="field"><label>رمز التأكيد *</label><input name="code" inputmode="numeric" required placeholder="٦ أرقام"></div>
+          <div class="field"><label>كلمة المرور الحالية *</label><input name="password" type="password" required autocomplete="current-password"></div>
+          <button class="btn primary" type="submit">تأكيد تغيير البريد</button>
+        </form>`;
+      document.getElementById("identity-confirm-form").onsubmit = async ev => {
+        ev.preventDefault();
+        const cfd = new FormData(ev.target);
+        try {
+          const done = await api("/api/admin/identity/email/confirm", { method: "POST",
+            body: { code: cfd.get("code"), password: cfd.get("password") } });
+          toast("تغيّر بريد دخولك إلى " + done.email + " ✅ وصلاحيتك ومتجرك كما هما");
+          loadAdminBox();
+        } catch (err) { toast(err.message, true); }
+      };
+    } catch (err) { toast(err.message, true); }
   };
   document.getElementById("promote-form").onsubmit = async e => {
     e.preventDefault();
@@ -1498,7 +1791,7 @@ function reportStoreModal(store) {
 function route() {
   closeModal();
   const hash = location.hash || "#/";
-  const parts = hash.replace(/^#\//, "").split("/");
+  const parts = hash.replace(/^#\//, "").split("?")[0].split("/");
   window.scrollTo(0, 0);
   if (parts[0] === "" ) viewHome();
   else if (parts[0] === "s" && parts[1]) viewStore(parts[1]);

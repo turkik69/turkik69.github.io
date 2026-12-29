@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.0.12";
+const VERSION = "matjari-v1.1.0";
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
@@ -68,6 +68,7 @@ function planState(store, now = Date.now()) {
     graceEndsAt: paid && expiresAt ? new Date(expiresAt + GRACE_DAYS * DAY).toISOString() : null,
     daysLeft: paid && expiresAt ? Math.max(0, Math.ceil((expiresAt - now) / DAY)) : 0,
     trial: !!plan.trial, trialUsed: !!plan.trialUsed, grandfatherCap,
+    founding: !!(store.founding && store.founding.status === "approved"),
   };
 }
 function activeProducts(store) { return (store.products || []).filter(p => p.available); }
@@ -87,6 +88,144 @@ function membershipBadge(ps) {
   if (ps.tier === "silver") return { tier: "silver", icon: "🥈", label: "عضوية فضية" };
   return null;
 }
+/* ---- founding members (v1.1.0): first 50 sellers, Silver free 90 days,
+   permanent founding badge, 10/week acceptance pace, completion gate
+   (photo + description + >=5 products) before a seat counts or Silver
+   activates, seat released if still incomplete after 7 days, 50% off the
+   first paid Silver month after the founding period. Cap/pace/end date
+   are admin settings so the cap can change without a rebuild. ---- */
+const FOUNDING_DEFAULTS = { cap: 50, weeklyPace: 10, endsAt: "2027-02-15T20:00:00.000Z" };
+async function foundingSettings(env) {
+  const st = (await getJSON(env, "settings:founding")) || {};
+  return {
+    cap: Math.max(1, Math.min(500, parseInt(st.cap) || FOUNDING_DEFAULTS.cap)),
+    weeklyPace: Math.max(1, Math.min(100, parseInt(st.weeklyPace) || FOUNDING_DEFAULTS.weeklyPace)),
+    endsAt: st.endsAt || FOUNDING_DEFAULTS.endsAt,
+  };
+}
+function foundingChecklist(store, orders) {
+  const products = (store.products || []).length;
+  const photo = !!(store.profilePhoto || store.logo);
+  const description = !!clean(store.tagline, 140);
+  const validOrders = (orders || []).filter(o => o.status !== "cancelled").length;
+  const f = store.founding || {};
+  return {
+    photo, description, products, productsGoal: 5,
+    complete: photo && description && products >= 5,
+    orders: validOrders,
+    sharedLink: !!f.sharedLink, feedback: !!f.feedback, testimonial: !!f.testimonial,
+  };
+}
+async function listStores(env) {
+  const listed = await env.MATJARI.list({ prefix: "store:" });
+  const stores = [];
+  for (const k of listed.keys.slice(0, 500)) {
+    const slug = k.name.slice(6);
+    if (slug === "demo") continue;
+    const st = await getJSON(env, k.name);
+    if (st) stores.push(st);
+  }
+  return stores;
+}
+async function foundingStats(env) {
+  const settings = await foundingSettings(env);
+  const stores = await listStores(env);
+  const claims = stores.filter(st => st.founding && st.founding.status)
+    .map(st => ({ store: st, f: st.founding }));
+  const approved = claims.filter(c => c.f.status === "approved");
+  const pending = claims.filter(c => c.f.status === "pending");
+  const waitlist = claims.filter(c => c.f.status === "waitlist");
+  const weekAgo = Date.now() - 7 * DAY;
+  const approvedThisWeek = approved.filter(c => Date.parse(c.f.approvedAt || 0) >= weekAgo).length;
+  const seatsTaken = approved.length;
+  return {
+    settings, stores, claims, approved, pending, waitlist,
+    cap: settings.cap, weeklyPace: settings.weeklyPace, endsAt: settings.endsAt,
+    seatsTaken, seatsLeft: Math.max(0, settings.cap - seatsTaken),
+    approvedThisWeek, paceLeft: Math.max(0, settings.weeklyPace - approvedThisWeek),
+    open: Date.now() < Date.parse(settings.endsAt) && seatsTaken < settings.cap,
+    active: approved.filter(c => planState(c.store).state === "active").length,
+    converted: approved.filter(c => c.f.converted).length,
+  };
+}
+function foundingPublic(stats) {
+  return { cap: stats.cap, seatsTaken: stats.seatsTaken, seatsLeft: stats.seatsLeft,
+    pending: stats.pending.length, waitlist: stats.waitlist.length,
+    weeklyPace: stats.weeklyPace, endsAt: stats.endsAt, open: stats.open,
+    silverDays: 90, discountPercent: 50 };
+}
+/* Release provisional seats whose store is still incomplete 7 days after
+   claiming, so inactive claims never block real sellers. */
+async function sweepFounding(env) {
+  let released = 0;
+  try {
+    const stores = await listStores(env);
+    for (const st of stores) {
+      const f = st.founding;
+      if (!f || !["pending", "waitlist"].includes(f.status)) continue;
+      if (Date.now() - (Date.parse(f.claimedAt) || 0) < 7 * DAY) continue;
+      if (foundingChecklist(st).complete) continue;
+      f.status = "released"; f.releasedAt = new Date().toISOString();
+      await saveStore(env, st); released++;
+      if (st.owner) await notifyAccount(env, st.owner, { kind: "founding-released",
+        title: "🌱 حُرّر مقعدك المؤسِّس المؤقت",
+        body: "مرّت ٧ أيام ومتجرك لم يكتمل بعد (صورة ووصف و٥ منتجات)، فحُرّر المقعد لبائعة أخرى. أكملي متجرك وقدّمي من جديد ما دامت المقاعد متاحة.",
+        url: "#/dashboard/plans", eventKey: "founding-released:" + st.slug + ":" + f.claimedAt });
+    }
+  } catch (e) { console.error("founding sweep failed"); }
+  return released;
+}
+function grantPlanDays(store, tier, days) {
+  ensurePlan(store);
+  const cur = store.plan || {};
+  const now = Date.now();
+  const curExpiry = cur.expiresAt ? Date.parse(cur.expiresAt) : 0;
+  const keepGold = cur.tier === "gold" && curExpiry > now && tier === "silver";
+  const base = curExpiry > now ? curExpiry : now;
+  store.plan = { ...cur, tier: keepGold ? "gold" : tier,
+    since: curExpiry > now ? (cur.since || new Date(now).toISOString()) : new Date(now).toISOString(),
+    expiresAt: new Date(base + days * DAY).toISOString() };
+  return store.plan;
+}
+function foundingDiscountEligible(store) {
+  const f = store.founding || {};
+  if (f.status !== "approved" || f.discountUsed) return false;
+  const ps = planState(store);
+  return ps.state === "expired" || ps.state === "grace" ||
+    (ps.state === "active" && ps.daysLeft <= 14);
+}
+/* Referral (v1.1.0): seller invites seller; when the invitee completes
+   her store (photo + description + >=5 products) both get a free Silver
+   month. One reward per invitee, no self-referral. */
+async function maybeReferralReward(env, seller, store) {
+  try {
+    if (!seller || !store || store.demo) return false;
+    const ref = store.referral || {};
+    if (!ref.by || ref.rewarded || ref.by === store.slug) return false;
+    if (!foundingChecklist(store).complete) return false;
+    const referrerStore = await loadStore(env, ref.by);
+    if (!referrerStore || referrerStore.demo || !referrerStore.owner) return false;
+    grantPlanDays(store, "silver", 30);
+    store.referral = { ...ref, rewarded: true, rewardedAt: new Date().toISOString() };
+    await saveStore(env, store);
+    grantPlanDays(referrerStore, "silver", 30);
+    referrerStore.referralStats = referrerStore.referralStats || { rewarded: 0 };
+    referrerStore.referralStats.rewarded = (referrerStore.referralStats.rewarded || 0) + 1;
+    await saveStore(env, referrerStore);
+    await notifyAccount(env, store.owner, { kind: "referral-reward",
+      title: "🎁 شهر فضي مجاني من الإحالة",
+      body: "أكملتِ متجرك، ففُعّلت لك العضوية الفضية شهرًا مجانًا، وحصلت من دعتك على شهر أيضًا.",
+      url: "#/dashboard/plans", eventKey: "referral:" + store.slug });
+    await notifyAccount(env, referrerStore.owner, { kind: "referral-reward",
+      title: "🎁 شهر فضي مجاني من إحالتك",
+      body: "البائعة التي دعوتِها أكملت متجرها، فأُضيف لاشتراكك شهر فضي مجاني.",
+      url: "#/dashboard/plans", eventKey: "referral-by:" + store.slug });
+    await auditLog(env, { action: "referral-reward", slug: store.slug,
+      storeName: store.name, package: "silver", amount: 0 });
+    return true;
+  } catch (e) { console.error("referral reward failed"); return false; }
+}
+
 /* Products as customers see them: featured first (within allowance),
    available products up to the cap, unavailable ones still listed.
    Excess available products are hidden, never deleted. */
@@ -215,7 +354,7 @@ async function authSeller(env, req) {
   return seller ? { ...seller, token } : null;
 }
 function publicStore(s, ownerView = false) {
-  const { owner, rating, verifiedOverride, plan, notices, removedListings, ...rest } = s;
+  const { owner, rating, verifiedOverride, plan, notices, removedListings, founding, referral, referralStats, ...rest } = s;
   /* Existing stores predate the toggles: both methods on, fee preserved. */
   rest.deliveryEnabled = s.deliveryEnabled !== false;
   rest.pickupEnabled = s.pickupEnabled !== false;
@@ -495,6 +634,15 @@ async function checkPlanNotices(env, store) {
       await fire("plan-expired", "رجع متجرك للباقة المجانية",
         "انتهى اشتراكك وتُخفى المنتجات الزائدة عن حد المجانية دون حذفها. جدّدي لتعود كما كانت.");
     }
+    if (store.founding && store.founding.status === "approved" &&
+        !store.founding.discountUsed && ps.state === "active" && ps.daysLeft <= 14 &&
+        flags.foundingDiscountFor !== ps.expiresAt) {
+      flags.foundingDiscountFor = ps.expiresAt; changed = true;
+      await notifyAccount(env, store.owner, { kind: "founding-discount",
+        title: "🌱 خصم المؤسِّسات ٥٠٪ جاهز لك",
+        body: "فترتك المؤسِّسة الفضية المجانية تقترب من الانتهاء، وأول شهر فضي مدفوع لك بـ٢٫٥٠٠ ر.ع بدل ٥. جدّدي من تبويب الاشتراك.",
+        url: "#/dashboard/plans", eventKey: "founding-discount:" + store.slug + ":" + ps.expiresAt });
+    }
     if (changed) await saveStore(env, store);
   } catch (e) { console.error("plan notices failed"); }
 }
@@ -511,6 +659,7 @@ async function publicStoreFull(env, store, ownerView = false) {
     rating: { avg: trust.rating.avg, count: trust.rating.count },
     badges: trust.badges.filter(b => b.earned).map(({ id, icon, label }) => ({ id, icon, label })),
     membership: membershipBadge(ps),
+    founding: !!(store.founding && store.founding.status === "approved"),
   };
   return pub;
 }
@@ -538,6 +687,12 @@ async function handle(env, req) {
         return err("تعذّرت قراءة الطلب، حدّثي الصفحة وحاولي مرة أخرى");
       }
     }
+  }
+
+  // ---- founding members: public seats counter ----
+  if (path === "/api/founding" && req.method === "GET") {
+    await sweepFounding(env);
+    return json({ ok: true, founding: foundingPublic(await foundingStats(env)) });
   }
 
   // ---- public storefront ----
@@ -717,8 +872,16 @@ async function handle(env, req) {
     if (pickupMap.error) return err(pickupMap.error);
     if (await getJSON(env, "seller:" + email)) return err("هذا البريد مسجل من قبل، سجّل دخولك");
     if (await getJSON(env, "store:" + slug)) return err("رابط المتجر مستخدم، جرّب رابطًا آخر");
+    const refCode = clean(body.ref, 30).toLowerCase();
+    let referredBy = "";
+    if (refCode && refCode !== slug) {
+      const referrer = await loadStore(env, refCode);
+      if (referrer && !referrer.demo) referredBy = refCode;
+    }
     const salt = uid("s");
-    const seller = { email, slug, salt, passHash: await hashPassword(password, salt), createdAt: new Date().toISOString() };
+    const seller = { email, slug, salt, passHash: await hashPassword(password, salt),
+      displayName: clean(body.displayName, 80), referredBy,
+      createdAt: new Date().toISOString() };
     const store = {
       slug, name: storeName, owner: email, whatsapp: whatsapp.startsWith("968") ? whatsapp : "968" + whatsapp.replace(/^0+/, ""),
       wilayat: clean(body.wilayat, 60), deliveryNote: clean(body.deliveryNote, 200),
@@ -732,6 +895,7 @@ async function handle(env, req) {
       category: validCategory(body.category),
       cover: validCover(body.cover) && body.cover ? body.cover : defaultCover(validCategory(body.category)),
       products: [], createdAt: new Date().toISOString(),
+      referral: referredBy ? { by: referredBy, rewarded: false } : undefined,
     };
     await putJSON(env, "seller:" + email, seller);
     await saveStore(env, store);
@@ -793,6 +957,7 @@ async function handle(env, req) {
     const modlog = (await getJSON(env, "modaudit")) || [];
     await putJSON(env, "modaudit", modlog.map(e =>
       e.slug === seller.slug ? { ...e, slug: "(محذوف)", storeName: "(محذوف)" } : e));
+    await env.MATJARI.delete("emailchange:" + seller.email);
     await env.MATJARI.delete("store:" + seller.slug);
     await env.MATJARI.delete("orders:" + seller.slug);
     await env.MATJARI.delete("ratings:" + seller.slug);
@@ -801,6 +966,8 @@ async function handle(env, req) {
     return json({ ok: true, deleted: true });
   }
   if (path === "/api/me" && req.method === "GET") {
+    await sweepFounding(env);
+    await maybeReferralReward(env, seller, store);
     await checkPlanNotices(env, store);
     const orders = (await getJSON(env, "orders:" + seller.slug)) || [];
     const record = (await getJSON(env, "ratings:" + seller.slug)) || { list: [], byOrder: {} };
@@ -840,7 +1007,18 @@ async function handle(env, req) {
       push: await (async () => { const r = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
         return { enabled: !!r.enabled, devices: (r.subs || []).length,
           configured: !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) }; })(),
-      plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })) });
+      plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })),
+      founding: { program: foundingPublic(await foundingStats(env)),
+        mine: store.founding || null,
+        checklist: foundingChecklist(store, orders),
+        discountEligible: foundingDiscountEligible(store) },
+      referral: { code: seller.slug,
+        invited: (await listStores(env)).filter(st => st.referral && st.referral.by === seller.slug).length,
+        rewarded: (store.referralStats && store.referralStats.rewarded) || 0,
+        referredBy: seller.referredBy || "" },
+      account: { email: seller.email, displayName: seller.displayName || "",
+        details: seller.details || "",
+        pendingEmail: seller.pendingEmailChange ? seller.pendingEmailChange.newEmail : "" } });
   }
 
   if (path === "/api/notices/dismiss" && req.method === "POST") {
@@ -907,6 +1085,37 @@ async function handle(env, req) {
     return json({ ok: true, unread: list.filter(n => !n.read).length });
   }
 
+  /* ---- founding members: seller claim ---- */
+  if (path === "/api/founding/claim" && req.method === "POST") {
+    if (!body.agree) return err("وافقي على شروط العضوات المؤسِّسات أولًا: إكمال متجرك ومشاركة رابطه وملاحظاتك الصريحة");
+    await sweepFounding(env);
+    const stats = await foundingStats(env);
+    const existing = store.founding || {};
+    if (["approved", "pending", "waitlist"].includes(existing.status))
+      return err(existing.status === "approved"
+        ? "أنت عضوة مؤسِّسة بالفعل 🌱" : "طلبك للمؤسِّسات مسجل بالفعل وبانتظار قرار إدارة المتجر", 409);
+    if (Date.now() >= Date.parse(stats.endsAt))
+      return err("انتهت مدة عرض العضوات المؤسِّسات، لكن الباقة المجانية والأسبوع التجريبي متاحان لك", 409);
+    if (stats.seatsTaken + stats.pending.length >= stats.cap)
+      return err("اكتملت مقاعد العضوات المؤسِّسات، شكرًا لاهتمامك. الباقة المجانية متاحة لك دائمًا", 409);
+    const waitlisted = stats.paceLeft <= 0;
+    store.founding = { status: waitlisted ? "waitlist" : "pending",
+      claimedAt: new Date().toISOString(), sharedLink: !!body.sharedLink,
+      feedback: false, testimonial: false, discountUsed: false, converted: false };
+    await saveStore(env, store);
+    await auditLog(env, { action: "founding-claim", slug: seller.slug, storeName: store.name });
+    await notifyAdmins(env, { kind: "founding-claim",
+      title: "🌱 طلب عضوة مؤسِّسة جديد",
+      body: "متجر «" + store.name + "» طلب الانضمام للمؤسِّسات" + (waitlisted ? " (قائمة انتظار — اكتمل إيقاع هذا الأسبوع)" : "") + " — راجعي نشاطه في إدارة المتجر",
+      url: "#/dashboard/admin", eventKey: "founding-claim:" + seller.slug + ":" + store.founding.claimedAt }, seller.email);
+    return json({ ok: true, founding: store.founding,
+      checklist: foundingChecklist(store),
+      program: foundingPublic(await foundingStats(env)),
+      message: waitlisted
+        ? "أنت في قائمة انتظار المؤسِّسات: اكتمل قبول هذا الأسبوع، وسيصلك القرار تباعًا. أكملي متجرك (صورة ووصف و٥ منتجات) حتى لا يُحرَّر مقعدك بعد ٧ أيام."
+        : "وصل طلبك لإدارة المتجر. أكملي متجرك (صورة ووصف و٥ منتجات على الأقل) فالمقعد والفضية المجانية يُفعَّلان بعد الإكمال وموافقة الإدارة، ويُحرَّر المقعد إن لم يكتمل خلال ٧ أيام." });
+  }
+
   /* ---- subscriptions: seller side ---- */
   if (path === "/api/subscription/transfer-info" && req.method === "GET") {
     const settings = (await getJSON(env, "settings:subscriptions")) || {};
@@ -925,9 +1134,11 @@ async function handle(env, req) {
       return err("عندك طلب اشتراك بانتظار موافقة المسؤولة، انتظري قرارها قبل طلب جديد", 409);
     if (pkg === "trial" && (store.plan.trialUsed || mine.some(r => r.package === "trial" && r.status !== "rejected")))
       return err("الأسبوع التجريبي بريال واحد مرة واحدة لكل متجر، وقد استُخدم", 409);
+    const foundingDiscount = pkg === "silver" && foundingDiscountEligible(store);
+    const amount = foundingDiscount ? money(def.price / 2) : def.price;
     const request = {
       id: uid("sub_"), slug: seller.slug, storeName: store.name, email: seller.email,
-      package: pkg, amount: def.price, note, receipt: body.receipt || "",
+      package: pkg, amount, foundingDiscount, note, receipt: body.receipt || "",
       status: "pending", rejectReason: "", createdAt: new Date().toISOString(),
       decidedAt: null, decidedBy: null, planSince: null, planExpiresAt: null,
     };
@@ -939,10 +1150,10 @@ async function handle(env, req) {
     mineIds.unshift(request.id);
     await putJSON(env, "subreqs:" + seller.slug, mineIds.slice(0, 100));
     await auditLog(env, { action: "request", slug: seller.slug, storeName: store.name,
-      package: pkg, amount: def.price, requestId: request.id });
+      package: pkg, amount, requestId: request.id });
     await notifyAdmins(env, { kind: "subscription-request",
       title: "👑 طلب اشتراك جديد",
-      body: "متجر «" + store.name + "» طلب " + def.label + " (" + def.price.toFixed(3) + " ر.ع) — بانتظار تأكيد التحويل",
+      body: "متجر «" + store.name + "» طلب " + def.label + " (" + amount.toFixed(3) + " ر.ع" + (foundingDiscount ? " — خصم مؤسِّسات ٥٠٪" : "") + ") — بانتظار تأكيد التحويل",
       url: "#/dashboard/admin", eventKey: "subreq:" + request.id }, seller.email);
     const { decidedBy, email, ...safeRequest } = request;
     return json({ ok: true, request: safeRequest });
@@ -978,6 +1189,212 @@ async function handle(env, req) {
   /* ---- subscriptions: admin (مسؤولة النظام) ---- */
   if (path.startsWith("/api/admin/")) {
     if (!isAdmin) return err("هذه الصفحة لمسؤولة النظام فقط", 403);
+    if (path === "/api/admin/founding" && req.method === "GET") {
+      await sweepFounding(env);
+      const stats = await foundingStats(env);
+      const claims = [];
+      for (const c of stats.claims) {
+        const orders = (await getJSON(env, "orders:" + c.store.slug)) || [];
+        claims.push({ slug: c.store.slug, storeName: c.store.name, status: c.f.status,
+          claimedAt: c.f.claimedAt, approvedAt: c.f.approvedAt || null,
+          seatNo: c.f.seatNo || null, silverExpiresAt: c.f.silverExpiresAt || null,
+          discountUsed: !!c.f.discountUsed, converted: !!c.f.converted,
+          checklist: foundingChecklist(c.store, orders) });
+      }
+      claims.sort((a, b) => String(a.claimedAt).localeCompare(String(b.claimedAt)));
+      const referrals = stats.stores.filter(st => st.referral && st.referral.by)
+        .map(st => ({ slug: st.slug, storeName: st.name, by: st.referral.by,
+          rewarded: !!st.referral.rewarded, complete: foundingChecklist(st).complete }));
+      return json({ ok: true, program: foundingPublic(stats),
+        stats: { approved: stats.approved.length, pending: stats.pending.length,
+          waitlist: stats.waitlist.length, active: stats.active,
+          converted: stats.converted, approvedThisWeek: stats.approvedThisWeek,
+          paceLeft: stats.paceLeft },
+        settings: stats.settings, claims, referrals });
+    }
+    if (path === "/api/admin/founding/settings" && req.method === "PUT") {
+      const cap = Math.max(1, Math.min(500, parseInt(body.cap) || 50));
+      const weeklyPace = Math.max(1, Math.min(100, parseInt(body.weeklyPace) || 10));
+      const endsAt = body.endsAt && !isNaN(Date.parse(body.endsAt))
+        ? new Date(body.endsAt).toISOString() : FOUNDING_DEFAULTS.endsAt;
+      await putJSON(env, "settings:founding", { cap, weeklyPace, endsAt,
+        updatedAt: new Date().toISOString(), updatedBy: seller.email });
+      await auditLog(env, { action: "founding-settings", slug: seller.slug, storeName: store.name });
+      return json({ ok: true, settings: { cap, weeklyPace, endsAt },
+        program: foundingPublic(await foundingStats(env)) });
+    }
+    m = path.match(/^\/api\/admin\/founding\/([a-z0-9-]+)\/decision$/);
+    if (m && req.method === "POST") {
+      await sweepFounding(env);
+      const target = await loadStore(env, m[1]);
+      if (!target || target.demo || !target.founding) return err("طلب المؤسِّسات غير موجود", 404);
+      const decision = body.decision;
+      if (!["approved", "rejected", "waitlist"].includes(decision)) return err("قرار غير صحيح");
+      if (!["pending", "waitlist"].includes(target.founding.status))
+        return err("هذا الطلب حُسم من قبل", 409);
+      if (decision === "approved") {
+        const orders = (await getJSON(env, "orders:" + target.slug)) || [];
+        const check = foundingChecklist(target, orders);
+        if (!check.complete)
+          return err("متجرها لم يكتمل بعد: يلزم صورة ووصف و٥ منتجات قبل احتساب المقعد وتفعيل الفضية. الحالي: صورة " +
+            (check.photo ? "✓" : "✗") + "، وصف " + (check.description ? "✓" : "✗") +
+            "، منتجات " + check.products + "/٥", 409);
+        const stats = await foundingStats(env);
+        if (stats.seatsTaken >= stats.cap) return err("اكتملت مقاعد المؤسِّسات (" + stats.cap + ")", 409);
+        if (stats.paceLeft <= 0 && !body.force)
+          return err("اكتمل إيقاع قبول هذا الأسبوع (" + stats.weeklyPace + " بائعات). أبقيها في قائمة الانتظار أو وافقي استثناءً.", 409);
+        grantPlanDays(target, "silver", 90);
+        target.founding = { ...target.founding, status: "approved",
+          approvedAt: new Date().toISOString(), seatNo: stats.seatsTaken + 1,
+          silverExpiresAt: target.plan.expiresAt };
+        await saveStore(env, target);
+        await auditLog(env, { action: "founding-approved", slug: target.slug,
+          storeName: target.name, package: "silver", amount: 0 });
+        if (target.owner && target.owner !== seller.email)
+          await notifyAccount(env, target.owner, { kind: "founding-approved",
+            title: "🌱 مبارك، أنت عضوة مؤسِّسة",
+            body: "فعّلت إدارة المتجر عضويتك الفضية مجانًا ٣ أشهر، وشارة «عضوة مؤسِّسة» ظاهرة في متجرك. شاركي رابط متجرك، ونتطلع لملاحظاتك بعد أسبوعين.",
+            url: "#/dashboard/plans", eventKey: "founding-approved:" + target.slug });
+        return json({ ok: true, founding: target.founding });
+      }
+      target.founding = { ...target.founding,
+        status: decision === "rejected" ? "rejected" : "waitlist",
+        decidedAt: new Date().toISOString(),
+        rejectReason: decision === "rejected" ? (clean(body.reason, 300) || "لم تكتمل شروط الفعالية الحقيقية") : "" };
+      await saveStore(env, target);
+      await auditLog(env, { action: "founding-" + decision, slug: target.slug, storeName: target.name });
+      if (target.owner && target.owner !== seller.email)
+        await notifyAccount(env, target.owner, decision === "rejected"
+          ? { kind: "founding-rejected", title: "طلب المؤسِّسات لم يُقبل",
+              body: "من إدارة المتجر: " + target.founding.rejectReason,
+              url: "#/dashboard/plans", eventKey: "founding-rejected:" + target.slug + ":" + target.founding.decidedAt }
+          : { kind: "founding-waitlist", title: "🌱 أنت في قائمة انتظار المؤسِّسات",
+              body: "اكتمل قبول هذا الأسبوع، وسيصلك قرار إدارة المتجر تباعًا. أكملي متجرك وشاركي رابطه.",
+              url: "#/dashboard/plans", eventKey: "founding-waitlist:" + target.slug + ":" + target.founding.decidedAt });
+      return json({ ok: true, founding: target.founding });
+    }
+    m = path.match(/^\/api\/admin\/founding\/([a-z0-9-]+)\/activity$/);
+    if (m && req.method === "POST") {
+      const target = await loadStore(env, m[1]);
+      if (!target || !target.founding) return err("طلب المؤسِّسات غير موجود", 404);
+      if (body.sharedLink !== undefined) target.founding.sharedLink = !!body.sharedLink;
+      if (body.feedback !== undefined) target.founding.feedback = !!body.feedback;
+      if (body.testimonial !== undefined) target.founding.testimonial = !!body.testimonial;
+      await saveStore(env, target);
+      return json({ ok: true, founding: target.founding });
+    }
+    /* ---- admin identity: name/details/email change (v1.1.0) ----
+       Users always see «إدارة المتجر» regardless of these values. */
+    if (path === "/api/admin/identity" && req.method === "GET") {
+      return json({ ok: true, email: seller.email,
+        displayName: seller.displayName || "", details: seller.details || "",
+        pendingEmail: seller.pendingEmailChange ? seller.pendingEmailChange.newEmail : "" });
+    }
+    if (path === "/api/admin/identity" && req.method === "PUT") {
+      if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+        return err("كلمة المرور غير صحيحة", 401);
+      const rec = await getJSON(env, "seller:" + seller.email);
+      rec.displayName = clean(body.displayName, 80);
+      rec.details = clean(body.details, 300);
+      await putJSON(env, "seller:" + seller.email, rec);
+      await auditLog(env, { action: "identity-update", slug: seller.slug, storeName: store.name });
+      return json({ ok: true, displayName: rec.displayName, details: rec.details });
+    }
+    if (path === "/api/admin/identity/email" && req.method === "POST") {
+      if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+        return err("كلمة المرور غير صحيحة", 401);
+      const newEmail = clean(body.newEmail, 120).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) return err("اكتب بريدًا إلكترونيًا صحيحًا");
+      if (newEmail === seller.email) return err("هذا بريدك الحالي نفسه");
+      if (await getJSON(env, "seller:" + newEmail)) return err("هذا البريد مسجل لحساب آخر في متجري", 409);
+      const code = String(Math.floor(100000 + Math.random() * 900000));
+      const rec = await getJSON(env, "seller:" + seller.email);
+      rec.pendingEmailChange = { newEmail, codeHash: await sha256hex(code + ":" + seller.email),
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(), attempts: 0 };
+      await putJSON(env, "seller:" + seller.email, rec);
+      /* Deliver by email when an Email Service binding exists; otherwise
+         the code is shown once in this admin screen and she proves the
+         new mailbox by sending it from the new address to support. */
+      let delivered = false;
+      if (env.EMAIL && env.EMAIL.send) {
+        try {
+          await env.EMAIL.send({ to: newEmail, from: "support@byyassmin.com",
+            subject: "رمز تأكيد تغيير بريد إدارة متجري",
+            text: "رمز تأكيد تغيير بريد حساب إدارة متجري هو: " + code + "\nينتهي خلال ٣٠ دقيقة. إن لم تطلبي هذا التغيير فتجاهلي الرسالة." });
+          delivered = true;
+        } catch (e) { console.error("email change send failed"); }
+      }
+      await notifyAccount(env, seller.email, { kind: "identity-email-pending",
+        title: "🔐 طلب تغيير بريد حساب الإدارة",
+        body: "طُلب تغيير بريد حسابك إلى " + newEmail + ". إن لم تكوني أنت، غيّري كلمة مرورك فورًا.",
+        url: "#/dashboard/admin", eventKey: "identity-email:" + seller.email + ":" + rec.pendingEmailChange.expiresAt });
+      await auditLog(env, { action: "identity-email-request", slug: seller.slug, storeName: store.name });
+      return json({ ok: true, delivered, newEmail,
+        code: delivered ? undefined : code,
+        message: delivered
+          ? "أُرسل رمز التأكيد إلى بريدك الجديد، أدخليه هنا خلال ٣٠ دقيقة."
+          : "لا توجد خدمة إرسال بريد مهيأة في الخادم بعد، فهذا رمز التأكيد يظهر مرة واحدة هنا: أرسليه من بريدك الجديد إلى support@byyassmin.com لإثبات ملكيته، ثم أدخليه هنا مع كلمة مرورك خلال ٣٠ دقيقة." });
+    }
+    if (path === "/api/admin/identity/email/confirm" && req.method === "POST") {
+      if (await hashPassword(String(body.password || ""), seller.salt) !== seller.passHash)
+        return err("كلمة المرور غير صحيحة", 401);
+      const rec = await getJSON(env, "seller:" + seller.email);
+      const pend = rec.pendingEmailChange;
+      if (!pend) return err("لا طلب تغيير بريد معلق، ابدئي من جديد", 409);
+      if (Date.parse(pend.expiresAt) < Date.now()) {
+        delete rec.pendingEmailChange;
+        await putJSON(env, "seller:" + seller.email, rec);
+        return err("انتهت صلاحية الرمز، اطلبي رمزًا جديدًا", 409);
+      }
+      if (await sha256hex(clean(body.code, 10) + ":" + seller.email) !== pend.codeHash) {
+        pend.attempts = (pend.attempts || 0) + 1;
+        if (pend.attempts >= 5) delete rec.pendingEmailChange;
+        await putJSON(env, "seller:" + seller.email, rec);
+        return err("رمز التأكيد غير صحيح", 401);
+      }
+      const oldEmail = seller.email, newEmail = pend.newEmail;
+      if (await getJSON(env, "seller:" + newEmail)) return err("هذا البريد صار مسجلًا لحساب آخر", 409);
+      delete rec.pendingEmailChange;
+      rec.email = newEmail;
+      rec.emailChangedAt = new Date().toISOString();
+      await putJSON(env, "seller:" + newEmail, rec);
+      await env.MATJARI.delete("seller:" + oldEmail);
+      store.owner = newEmail;
+      await saveStore(env, store);
+      const adminIdx = (await getJSON(env, "admin-emails")) || [];
+      await putJSON(env, "admin-emails",
+        [...new Set(adminIdx.map(e => e === oldEmail ? newEmail : e).concat(newEmail))]);
+      for (const prefix of ["notices:", "pushsubs:"]) {
+        const v = await getJSON(env, prefix + oldEmail);
+        if (v) { await putJSON(env, prefix + newEmail, v); await env.MATJARI.delete(prefix + oldEmail); }
+      }
+      const peListed = await env.MATJARI.list({ prefix: "pushevent:" + oldEmail + ":" });
+      for (const k of peListed.keys) {
+        await env.MATJARI.put("pushevent:" + newEmail + ":" + k.name.slice(("pushevent:" + oldEmail + ":").length),
+          "1", { expirationTtl: 60 * 60 * 24 * 30 });
+        await env.MATJARI.delete(k.name);
+      }
+      for (const r of await listSubRequests(env)) {
+        if (r.email === oldEmail) { r.email = newEmail; await putJSON(env, "subreq:" + r.id, r); }
+      }
+      /* Sessions: keep this one (moved to the new email), revoke others. */
+      const mySessionKey = "session:" + await sha256hex(seller.token);
+      const sessListed = await env.MATJARI.list({ prefix: "session:" });
+      for (const k of sessListed.keys) {
+        const sess = await getJSON(env, k.name);
+        if (sess && sess.email === oldEmail) {
+          if (k.name === mySessionKey)
+            await putJSON(env, k.name, { email: newEmail }, 60 * 60 * 24 * 90);
+          else await env.MATJARI.delete(k.name);
+        }
+      }
+      await auditLog(env, { action: "identity-email-changed", slug: seller.slug, storeName: store.name });
+      await notifyAccount(env, newEmail, { kind: "identity-email-changed",
+        title: "✅ تغيّر بريد حساب الإدارة",
+        body: "صار بريد دخولك " + newEmail + "، وأُلغيت جلساتك الأخرى. صلاحية الإدارة ومتجرك وقوائمك كما هي، وتظهرين للمستخدمين باسم «إدارة المتجر» فقط.",
+        url: "#/dashboard/admin", eventKey: "identity-email-changed:" + newEmail + ":" + rec.emailChangedAt });
+      return json({ ok: true, email: newEmail });
+    }
     if (path === "/api/admin/subscriptions" && req.method === "GET") {
       await sweepOrphans(env);
       const settings = (await getJSON(env, "settings:subscriptions")) || {};
@@ -1055,7 +1472,12 @@ async function handle(env, req) {
           expiresAt: new Date(expires).toISOString(),
           trial: request.package === "trial",
           trialUsed: !!cur.trialUsed || request.package === "trial" };
-        await saveStore(env, target);
+        if (request.foundingDiscount && target.founding) {
+          target.founding.discountUsed = true;
+          target.founding.converted = true;
+          target.founding.convertedAt = new Date().toISOString();
+          await saveStore(env, target);
+        }
         request.planSince = since;
         request.planExpiresAt = target.plan.expiresAt;
       }
@@ -1211,6 +1633,7 @@ async function handle(env, req) {
     if (body.category !== undefined) store.category = validCategory(body.category);
     if (body.cover !== undefined) { if (!validCover(body.cover)) return err("صورة الغلاف كبيرة، جرّبي صورة أصغر"); store.cover = body.cover || ""; }
     await saveStore(env, store);
+    await maybeReferralReward(env, seller, store);
     return json({ ok: true, store: publicStore(store, true) });
   }
   if (path === "/api/products" && req.method === "POST") {
@@ -1235,6 +1658,7 @@ async function handle(env, req) {
     if (store.products.length >= 500) return err("وصلت حد المنتجات");
     store.products.push(p);
     await saveStore(env, store);
+    await maybeReferralReward(env, seller, store);
     return json({ ok: true, product: p, store: publicStore(store) });
   }
   m = path.match(/^\/api\/products\/([\w-]+)$/);
@@ -1293,6 +1717,7 @@ export default {
   },
   /* Daily cron: subscription expiry/grace/downgrade push notices. */
   async scheduled(event, env) {
+    await sweepFounding(env);
     const listed = await env.MATJARI.list({ prefix: "store:" });
     for (const k of listed.keys.slice(0, 200)) {
       const slug = k.name.slice(6);
