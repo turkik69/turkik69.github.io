@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.1.2";
+const VERSION = "1.1.3";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -582,7 +582,7 @@ function viewLogin() {
     } catch (err) { toast(err.message, true); }
   };
 }
-/* Password recovery by email (v1.1.2): request a 6-digit code, send it
+/* Password recovery by email (v1.1.3): request a 6-digit code, send it
    from the account email to support@byyassmin.com, إدارة المتجر
    approves after matching it, then set a new password with the code.
    If the server gains an email-sending service the code arrives by

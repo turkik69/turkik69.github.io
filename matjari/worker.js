@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.1.2";
+const VERSION = "matjari-v1.1.3";
 /* CORS: only the app's own origins may call the API from a browser.
    Bearer tokens (not cookies) are used, so CSRF does not apply, but an
    open "*" let any website drive login/order attempts from visitors'
@@ -15,7 +15,8 @@ function corsHeaders() {
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: {
     "Content-Type": "application/json; charset=utf-8",
-    "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store", ...corsHeaders() } });
+    "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", ...corsHeaders() } });
 }
 function err(msg, status = 400) { return json({ ok: false, error: msg }, status); }
 const enc = new TextEncoder();
@@ -29,7 +30,7 @@ async function hashPassword(password, salt, iterations = PBKDF2_ITERATIONS) {
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: enc.encode(salt), iterations, hash: "SHA-256" }, key, 256);
   return [...new Uint8Array(bits)].map(x => x.toString(16).padStart(2, "0")).join("");
 }
-function uid(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 9); }
+function uid(p) { return p + Date.now().toString(36) + [...crypto.getRandomValues(new Uint8Array(6))].map(x => x.toString(16).padStart(2, "0")).join(""); }
 /* Session tokens and password salts must be cryptographically random,
    never Math.random (predictable PRNG). */
 function randomHex(bytes) {
@@ -771,6 +772,7 @@ async function handle(env, req) {
   let body = {};
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
     const raw = await req.text();
+    if (raw.length > 2000000) return err("الطلب كبير جدًا، جرّبي صورة أصغر", 413);
     if (raw.trim()) {
       try { body = JSON.parse(raw); }
       catch {
@@ -1005,8 +1007,10 @@ async function handle(env, req) {
     const email = clean(body.email, 120).toLowerCase();
     const loginIp = req.headers.get("cf-connecting-ip") || "unknown";
     const failKey = "loginfail:" + email + ":" + loginIp;
-    if ((Number(await env.MATJARI.get("rl:" + await sha256hex(failKey))) || 0) >= 10)
+    if ((Number(await env.MATJARI.get("rl:" + await sha256hex(failKey))) || 0) >= 10) {
+      console.error("suspicious: login lockout", path);
       return err("محاولات دخول كثيرة غير ناجحة، انتظري ١٥ دقيقة ثم حاولي", 429);
+    }
     const seller = await getJSON(env, "seller:" + email);
     if (!seller || !await passwordOk(seller, body.password)) {
       await rateLimit(env, failKey, 10, 60 * 15);
@@ -1255,6 +1259,7 @@ async function handle(env, req) {
     return json({ ok: true, enabled: !!rec.enabled, devices: rec.subs.length });
   }
   if (path === "/api/push/test" && req.method === "POST") {
+    if (!await rateLimit(env, "pushtest:" + seller.email, 10, 60 * 60)) return err("جرّبت الإشعار مرات كثيرة، انتظري ساعة", 429);
     const rec = (await getJSON(env, "pushsubs:" + seller.email)) || { enabled: false, subs: [] };
     if (!rec.enabled || !rec.subs.length)
       return err("فعّلي الإشعارات على هذا الجهاز أولًا ثم جرّبي الإشعار التجريبي");
@@ -1319,6 +1324,7 @@ async function handle(env, req) {
       transferInstructions: settings.transferInstructions || "بيانات التحويل تُرسل عند الطلب — تواصلي مع الدعم support@byyassmin.com قبل التحويل." });
   }
   if (path === "/api/subscription/request" && req.method === "POST") {
+    if (!await rateLimit(env, "subreq:" + seller.email, 10, 60 * 60 * 24)) return err("طلبات اشتراك كثيرة اليوم، انتظري غدًا أو راسلي إدارة المتجر", 429);
     const pkg = clean(body.package, 20);
     const def = PLANS[pkg];
     if (!def || pkg === "free") return err("اختاري باقة صحيحة");
@@ -1384,7 +1390,7 @@ async function handle(env, req) {
 
   /* ---- subscriptions: admin (مسؤولة النظام) ---- */
   if (path.startsWith("/api/admin/")) {
-    if (!isAdmin) return err("هذه الصفحة لمسؤولة النظام فقط", 403);
+    if (!isAdmin) { console.error("suspicious: non-admin admin route", path, seller.slug); return err("هذه الصفحة لمسؤولة النظام فقط", 403); }
     if (path === "/api/admin/founding" && req.method === "GET") {
       await sweepFounding(env);
       const stats = await foundingStats(env);
@@ -1503,7 +1509,7 @@ async function handle(env, req) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) return err("اكتب بريدًا إلكترونيًا صحيحًا");
       if (newEmail === seller.email) return err("هذا بريدك الحالي نفسه");
       if (await getJSON(env, "seller:" + newEmail)) return err("هذا البريد مسجل لحساب آخر في متجري", 409);
-      const code = String(Math.floor(100000 + Math.random() * 900000));
+      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
       const rec = await getJSON(env, "seller:" + seller.email);
       rec.pendingEmailChange = { newEmail, codeHash: await sha256hex(code + ":" + seller.email),
         expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(), attempts: 0 };
