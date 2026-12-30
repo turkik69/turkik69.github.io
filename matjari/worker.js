@@ -1,5 +1,5 @@
 // متجري Matjari API — Cloudflare Worker + KV. Own clean implementation.
-const VERSION = "matjari-v1.1.3";
+const VERSION = "matjari-v1.1.4";
 /* CORS: only the app's own origins may call the API from a browser.
    Bearer tokens (not cookies) are used, so CSRF does not apply, but an
    open "*" let any website drive login/order attempts from visitors'
@@ -1000,7 +1000,7 @@ async function handle(env, req) {
     await saveStore(env, store);
     const token = "tok_" + randomHex(32);
     await putJSON(env, "session:" + await sha256hex(token), { email }, 60 * 60 * 24 * 90);
-    return json({ ok: true, token, store: publicStore(store, true) });
+    return json({ ok: true, token, isAdmin: false, store: publicStore(store, true) });
   }
   // ---- login ----
   if (path === "/api/login" && req.method === "POST") {
@@ -1027,7 +1027,7 @@ async function handle(env, req) {
     const token = "tok_" + randomHex(32);
     await putJSON(env, "session:" + await sha256hex(token), { email }, 60 * 60 * 24 * 90);
     const store = await loadStore(env, seller.slug);
-    return json({ ok: true, token, store: store ? publicStore(store, true) : null });
+    return json({ ok: true, token, isAdmin: seller.role === "admin", store: store ? publicStore(store, true) : null });
   }
 
   // ---- password recovery by email (v1.1.2) ----
@@ -1208,11 +1208,11 @@ async function handle(env, req) {
         return { enabled: !!r.enabled, devices: (r.subs || []).length,
           configured: !!(env.VAPID_PUBLIC_KEY && env.VAPID_PRIVATE_JWK) }; })(),
       plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })),
-      founding: { program: foundingPublic(await foundingStats(env)),
+      founding: isAdmin ? null : { program: foundingPublic(await foundingStats(env)),
         mine: store.founding || null,
         checklist: foundingChecklist(store, orders),
         discountEligible: foundingDiscountEligible(store) },
-      referral: { code: seller.slug,
+      referral: isAdmin ? null : { code: seller.slug,
         invited: (await listStores(env)).filter(st => st.referral && st.referral.by === seller.slug).length,
         rewarded: (store.referralStats && store.referralStats.rewarded) || 0,
         referredBy: seller.referredBy || "" },
@@ -1288,6 +1288,7 @@ async function handle(env, req) {
 
   /* ---- founding members: seller claim ---- */
   if (path === "/api/founding/claim" && req.method === "POST") {
+    if (isAdmin) return err("حساب إدارة المتجر لا يقدّم على عرض المؤسِّسات", 403);
     if (!body.agree) return err("وافقي على شروط العضوات المؤسِّسات أولًا: إكمال متجرك ومشاركة رابطه وملاحظاتك الصريحة");
     await sweepFounding(env);
     const stats = await foundingStats(env);
@@ -1324,6 +1325,7 @@ async function handle(env, req) {
       transferInstructions: settings.transferInstructions || "بيانات التحويل تُرسل عند الطلب — تواصلي مع الدعم support@byyassmin.com قبل التحويل." });
   }
   if (path === "/api/subscription/request" && req.method === "POST") {
+    if (isAdmin) return err("حساب إدارة المتجر لا يطلب اشتراكًا لنفسه", 403);
     if (!await rateLimit(env, "subreq:" + seller.email, 10, 60 * 60 * 24)) return err("طلبات اشتراك كثيرة اليوم، انتظري غدًا أو راسلي إدارة المتجر", 429);
     const pkg = clean(body.package, 20);
     const def = PLANS[pkg];
@@ -1370,6 +1372,7 @@ async function handle(env, req) {
     return json({ ok: true, messages: thread.list });
   }
   if (path === "/api/messages" && req.method === "POST") {
+    if (isAdmin) return err("إدارة المتجر ترد على البائعات من صندوق وارد الإدارة", 403);
     const text = clean(body.text, 1000);
     if (!text) return err("اكتبي رسالتك أولًا");
     const thread = (await getJSON(env, "msgs:" + seller.slug)) || { list: [] };

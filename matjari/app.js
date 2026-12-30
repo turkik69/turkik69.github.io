@@ -1,6 +1,6 @@
 "use strict";
 const API = "https://matjari-api.turki-k69.workers.dev";
-const VERSION = "1.1.3";
+const VERSION = "1.1.4";
 const app = document.getElementById("app");
 const topbar = document.getElementById("topbar");
 const modalRoot = document.getElementById("modal-root");
@@ -8,28 +8,44 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const omr = n => (Number(n)||0).toFixed(3) + " ر.ع";
 const token = () => localStorage.getItem("matjari_token") || "";
 const storeSlug = () => localStorage.getItem("matjari_store_slug") || "";
+/* Admin flag cached from login/me so the founder/admin never sees seller
+   onboarding (open-account / founding / subscription prompts). Unknown
+   (null) for sessions from before 1.1.4 until verifySession refreshes it. */
+const cachedAdmin = () => { const v = localStorage.getItem("matjari_is_admin");
+  return v === null ? null : v === "1"; };
+const isAdminUser = () => !!token() && cachedAdmin() === true;
 /* Every account is created together with its store, so a live session means a
    registered store. The slug is cached on login/register/me; a session from
    before 1.0.7 has a token but no cached slug, so it is verified once at boot
    and treated as a store owner meanwhile — «افتحي متجرك مجانًا» never flashes
    at a seller who already has a store. */
-let sessionChecked = !token() || !!storeSlug();
+let sessionChecked = !token() || (!!storeSlug() && cachedAdmin() !== null);
 const hasStore = () => !!token() && (sessionChecked ? !!storeSlug() : true);
-function setSession(tok, slug) {
+function setSession(tok, slug, isAdmin) {
   if (tok) localStorage.setItem("matjari_token", tok);
   if (slug) localStorage.setItem("matjari_store_slug", slug);
+  if (isAdmin !== undefined && isAdmin !== null)
+    localStorage.setItem("matjari_is_admin", isAdmin ? "1" : "0");
   sessionChecked = true;
 }
 function clearSession() {
   localStorage.removeItem("matjari_token");
   localStorage.removeItem("matjari_store_slug");
+  localStorage.removeItem("matjari_is_admin");
   sessionChecked = true;
 }
 async function verifySession() {
-  if (!token() || storeSlug()) return;
-  try { const me = await api("/api/me"); setSession("", me.store && me.store.slug); }
+  if (!token() || (storeSlug() && cachedAdmin() !== null)) return;
+  const wasAdmin = cachedAdmin();
+  try { const me = await api("/api/me");
+    setSession("", me.store && me.store.slug, !!me.isAdmin); }
   catch { clearSession(); }
-  renderTopbar(); route();
+  renderTopbar();
+  /* Re-render only where the admin flag changes what is shown, so a
+     pre-1.1.4 admin session drops the seller prompts immediately. */
+  const h = location.hash || "#/";
+  if (wasAdmin !== cachedAdmin() && (h === "#/" || h.startsWith("#/login") ||
+      h.startsWith("#/register") || h.startsWith("#/dashboard"))) route();
 }
 let toastTimer;
 function toast(msg, isErr) {
@@ -59,7 +75,11 @@ function renderTopbar() {
     <a class="brand" href="#/"><span class="bicon">🧺</span> متجري</a>
     <nav>
       <a class="btn small ghost hide-sm" href="#/s/demo">المتجر التجريبي</a>
-      ${owner
+      ${isAdminUser()
+        ? `<a class="btn small primary" href="#/dashboard/admin">🛡️ الإدارة</a>
+           <a class="btn small ghost hide-sm" href="#/dashboard/overview">لوحة متجري</a>
+           <button class="btn small ghost" id="logout-btn">خروج</button>`
+        : owner
         ? `<a class="btn small primary" href="#/dashboard">لوحة متجري</a>
            <button class="btn small ghost" id="logout-btn">خروج</button>`
         : `${token() ? "" : `<a class="btn small ghost" href="#/login">دخول البائعة</a>`}
@@ -234,7 +254,7 @@ function compressAvatar(file, cb) {
 /* ---------- Landing ---------- */
 const arNum = n => Number(n || 0).toLocaleString("ar-OM");
 function foundingBannerHTML(f, hasAccount) {
-  if (!f) return "";
+  if (!f || isAdminUser()) return "";
   if (!f.open)
     return `<section class="founding-banner"><h2>🌱 عرض العضوات المؤسِّسات</h2>
       <p>اكتملت مقاعد المؤسِّسات أو انتهت مدة العرض. الباقة المجانية متاحة دائمًا، وأسبوع فضي تجريبي بريال واحد.</p></section>`;
@@ -254,6 +274,24 @@ function foundingBannerHTML(f, hasAccount) {
   </section>`;
 }
 async function viewHome() {
+  if (isAdminUser()) {
+    /* Founder/admin landing: straight to إدارة المتجر, no seller
+       onboarding, founding offer or subscription prompts at all. Her
+       own shop stays one deliberate tap away. */
+    app.innerHTML = `
+    <section class="hero">
+      <span class="badge">🛡️ إدارة المتجر</span>
+      <h1>أهلًا بك في إدارة متجري</h1>
+      <p>طلبات الاشتراك والمؤسِّسات ورسائل البائعات والإشراف من مكان واحد،
+      ومتجرك الخاص تديرينه من لوحته متى أردت.</p>
+      <div class="cta">
+        <a class="btn primary" href="#/dashboard/admin">🛡️ فتح صفحة الإدارة</a>
+        <a class="btn ghost" href="#/dashboard/overview">🧺 لوحة متجري</a>
+      </div>
+    </section>
+    ${footer()}`;
+    return;
+  }
   app.innerHTML = `
   <section class="hero">
     <span class="badge">للأسر المنتجة وأصحاب الأنشطة المنزلية في عُمان</span>
@@ -329,7 +367,10 @@ async function viewStore(slug) {
   try { store = (await api("/api/store/" + slug)).store; }
   catch (e) {
     app.innerHTML = `<div class="empty"><div class="eic">🔍</div><h2>المتجر غير موجود</h2>
-      ${hasStore()
+      ${isAdminUser()
+        ? `<p>تأكدي من الرابط.</p>
+           <a class="btn primary" href="#/dashboard/admin">🛡️ صفحة الإدارة</a>`
+        : hasStore()
         ? `<p>تأكدي من الرابط.</p>
            <a class="btn primary" href="#/dashboard">لوحة متجري</a>`
         : `<p>تأكدي من الرابط، أو افتحي متجرك الخاص.</p>
@@ -559,6 +600,7 @@ function showInvoice(store, o) {
 
 /* ---------- Auth ---------- */
 function viewLogin() {
+  if (isAdminUser()) { location.hash = "#/dashboard/admin"; return; }
   if (hasStore()) { location.hash = "#/dashboard"; return; }
   app.innerHTML = `<div style="max-width:480px;margin:26px auto">
     <div class="card" style="padding:26px">
@@ -577,8 +619,10 @@ function viewLogin() {
     const fd = new FormData(e.target);
     try {
       const res = await api("/api/login", { method: "POST", body: { email: fd.get("email"), password: fd.get("password") } });
-      setSession(res.token, res.store && res.store.slug);
-      renderTopbar(); toast("أهلًا بك في متجرك 🌸"); location.hash = "#/dashboard";
+      setSession(res.token, res.store && res.store.slug, !!res.isAdmin);
+      renderTopbar();
+      if (res.isAdmin) { toast("أهلًا بك في إدارة متجري 🛡️"); location.hash = "#/dashboard/admin"; }
+      else { toast("أهلًا بك في متجرك 🌸"); location.hash = "#/dashboard"; }
     } catch (err) { toast(err.message, true); }
   };
 }
@@ -645,6 +689,7 @@ function viewForgot() {
 }
 
 function viewRegister() {
+  if (isAdminUser()) { location.hash = "#/dashboard/admin"; return; }
   if (hasStore()) { location.hash = "#/dashboard"; return; }
   const q = new URLSearchParams((location.hash.split("?")[1] || ""));
   const refCode = (q.get("ref") || "").toLowerCase();
@@ -713,7 +758,7 @@ function viewRegister() {
         email: fd.get("email"), password: fd.get("password"), category: fd.get("category"),
         ref: fd.get("ref"),
       }});
-      setSession(res.token, res.store && res.store.slug);
+      setSession(res.token, res.store && res.store.slug, false);
       renderTopbar();
       if (foundingIntent && fd.get("foundingAgree")) {
         try {
@@ -750,6 +795,7 @@ function foundingChecklistHTML(c) {
   </div>`;
 }
 function foundingCardHTML(me) {
+  if (me.isAdmin) return "";
   const fd = me.founding || {};
   const f = fd.program, mine = fd.mine;
   if (!f) return "";
@@ -786,6 +832,7 @@ function foundingCardHTML(me) {
   return `<div class="card founding-card"><h3 style="margin:0 0 8px;color:var(--plum)">🌱 العضوات المؤسِّسات</h3>${inner}</div>`;
 }
 function referralCardHTML(me) {
+  if (me.isAdmin) return "";
   const r = me.referral || {};
   const link = location.origin + location.pathname + "#/register?ref=" + encodeURIComponent(r.code || "");
   return `<div class="card founding-card"><h3 style="margin:0 0 8px;color:var(--plum)">🎁 ادعي بائعة واكسبا معًا</h3>
@@ -798,6 +845,7 @@ function referralCardHTML(me) {
     </div></div>`;
 }
 function planBannerHTML(me) {
+  if (me.isAdmin) return "";
   const p = me.plan;
   if (!p) return "";
   if (p.state === "grace")
@@ -808,7 +856,7 @@ function planBannerHTML(me) {
     return `<div class="plan-banner warn">🔔 اشتراكك ${esc(p.label)} ينتهي بعد ${p.daysLeft} ${p.daysLeft === 1 ? "يوم" : "أيام"} (${fmtDate(p.expiresAt)}). جدّدي من تبويب «الاشتراك».</div>`;
   return "";
 }
-async function viewDashboard(tab = "overview") {
+async function viewDashboard(tab = "") {
   if (!token()) { location.hash = "#/login"; return; }
   app.innerHTML = `<div class="loading">جارٍ تحميل لوحة متجرك… 🧺</div>`;
   let me;
@@ -817,14 +865,24 @@ async function viewDashboard(tab = "overview") {
     clearSession(); renderTopbar();
     toast("انتهت جلستك، سجّلي دخولك من جديد", true); location.hash = "#/login"; return;
   }
-  setSession("", me.store && me.store.slug);
+  setSession("", me.store && me.store.slug, !!me.isAdmin);
+  renderTopbar();
+  /* Admin lands on إدارة المتجر; seller-only tabs (subscription,
+     messaging إدارة المتجر, founding) never render for her. */
+  if (!tab) tab = me.isAdmin ? "admin" : "overview";
+  if (me.isAdmin && ["plans", "messages"].includes(tab)) tab = "admin";
+  if (!me.isAdmin && tab === "admin") tab = "overview";
   const store = me.store, orders = me.orders || [];
   const sales = orders.filter(o => o.status !== "cancelled").reduce((a, o) => a + o.total, 0);
   const newCount = orders.filter(o => o.status === "new").length;
-  const tabs = [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["plans","👑 الاشتراك"],
-    ["messages","✉️ مراسلة الإدارة" + (me.unreadMessages ? ` (${me.unreadMessages})` : "")],
-    ["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"],
-    ...(me.isAdmin ? [["admin","🛡️ الإدارة" + (me.adminUnread ? ` ✉️${me.adminUnread}` : "")]] : [])];
+  const tabs = me.isAdmin
+    ? [["admin","🛡️ الإدارة" + (me.adminUnread ? ` ✉️${me.adminUnread}` : "")],
+       ["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],
+       ["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],
+       ["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"]]
+    : [["overview","🏠 نظرة عامة"],["products","🛍️ المنتجات"],["orders","📦 الطلبات" + (newCount ? ` (${newCount})` : "")],["plans","👑 الاشتراك"],
+       ["messages","✉️ مراسلة الإدارة" + (me.unreadMessages ? ` (${me.unreadMessages})` : "")],
+       ["share","🔗 المشاركة وQR"],["settings","⚙️ إعدادات المتجر"]];
   let body = "";
   if (tab === "overview") {
     body = `${planBannerHTML(me)}<div class="stats">
@@ -836,7 +894,7 @@ async function viewDashboard(tab = "overview") {
       ${store.products.length === 0 ? `<div class="empty"><div class="eic">🌱</div>
         <h3>متجرك جاهز، باقي أول منتج</h3><p>أضيفي منتجًا بصورته وسعره، ثم شاركي رابطك.</p>
         <button class="btn primary" onclick="location.hash='#/dashboard/products'">أضيفي أول منتج</button></div>` : ""}
-      ${me.trust ? `<div class="card" style="margin-top:16px">
+      ${me.trust && !me.isAdmin ? `<div class="card" style="margin-top:16px">
         <h3 style="margin:0 0 4px;color:var(--plum)">${me.trust.verified ? "✓ حسابك موثّق" : "🏅 شاراتك وتوثيق حسابك"}</h3>
         <p class="hint" style="color:var(--muted);margin:0 0 10px">${me.trust.verified
           ? "حسابك موثّق بنشاط متجرك، وعلامة التوثيق ظاهرة لزبوناتك."
@@ -868,7 +926,7 @@ async function viewDashboard(tab = "overview") {
     body = `${planBannerHTML(me)}<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <h2 class="section-title" style="margin:0">منتجاتك</h2>
         <button class="btn primary small" id="add-product" style="margin-inline-start:auto">+ منتج جديد</button></div>
-      <p class="hint" style="color:var(--muted)">باقتك ${esc(p.label || "المجانية")}: المنتجات النشطة ${p.activeCount ?? all.filter(x => x.available).length}${p.cap ? " من " + p.cap : " بلا حد"}${p.featuredAllowance ? ` · المميزة المثبّتة ${all.filter(x => x.featuredEffective).length} من ${p.featuredAllowance}` : " · التمييز ⭐ من مزايا الفضية والذهبية"}</p>
+      ${me.isAdmin ? "" : `<p class="hint" style="color:var(--muted)">باقتك ${esc(p.label || "المجانية")}: المنتجات النشطة ${p.activeCount ?? all.filter(x => x.available).length}${p.cap ? " من " + p.cap : " بلا حد"}${p.featuredAllowance ? ` · المميزة المثبّتة ${all.filter(x => x.featuredEffective).length} من ${p.featuredAllowance}` : " · التمييز ⭐ من مزايا الفضية والذهبية"}</p>`}
       <div style="height:6px"></div>
       ${all.length
         ? `<div class="grid">${all.map(pr => `<article class="product">
@@ -880,7 +938,7 @@ async function viewDashboard(tab = "overview") {
             <div class="card-stars">${starsRow(pr.rating ? pr.rating.avg : 0, pr.rating ? pr.rating.count : 0)}</div>
             <p class="desc">${esc(pr.desc || "")}</p>
             <span class="price">${omr(pr.price)}</span>
-            ${pr.hiddenByPlan ? `<p class="hint" style="color:var(--bad);margin:0">هذا المنتج مخفي عن الزبونات لأنك تجاوزت حد باقتك، وهو محفوظ لا محذوف. <a href="#/dashboard/plans">رقّي اشتراكك</a> ليظهر.</p>` : ""}
+            ${pr.hiddenByPlan && !me.isAdmin ? `<p class="hint" style="color:var(--bad);margin:0">هذا المنتج مخفي عن الزبونات لأنك تجاوزت حد باقتك، وهو محفوظ لا محذوف. <a href="#/dashboard/plans">رقّي اشتراكك</a> ليظهر.</p>` : ""}
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
               <button class="btn small ghost" data-edit="${pr.id}">✏️ تعديل</button>
               <button class="btn small ghost" data-feature="${pr.id}">${pr.featured ? "إلغاء التمييز" : "⭐ تمييز"}</button>
@@ -1896,7 +1954,7 @@ function route() {
   else if (parts[0] === "login") viewLogin();
   else if (parts[0] === "forgot") viewForgot();
   else if (parts[0] === "register") viewRegister();
-  else if (parts[0] === "dashboard") viewDashboard(parts[1] || "overview");
+  else if (parts[0] === "dashboard") viewDashboard(parts[1] || "");
   else viewHome();
 }
 window.addEventListener("hashchange", route);
