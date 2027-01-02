@@ -1,0 +1,155 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>استراحة دبليو — إدارة الحجوزات | W Farm Barka</title>
+<style>
+:root{--g:#14532d;--g2:#1b6b3a;--gold:#c9a227;--cream:#faf6ec;--ink:#1c2a1e;--mut:#6b7a6d;--red:#b3261e;--card:#fff}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,'Segoe UI',Tahoma,sans-serif;background:var(--cream);color:var(--ink)}
+header{background:linear-gradient(135deg,var(--g),#0c3a1f);color:#fff;padding:22px 18px;text-align:center}
+.logo{width:74px;height:74px;margin:auto;border:2px solid var(--gold);border-radius:50%;display:grid;place-items:center;font-size:38px;font-family:Georgia,serif;color:var(--gold)}
+h1{margin:8px 0 2px;font-size:30px}.sub{color:#e8dcc0}.wa{display:inline-block;margin-top:10px;background:#25d366;color:#063;padding:8px 18px;border-radius:99px;text-decoration:none;font-weight:700}
+nav{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding:12px;position:sticky;top:0;background:var(--cream);z-index:5}
+nav button{border:1px solid #d8cfb4;background:#fff;padding:10px 18px;border-radius:99px;font-size:16px;cursor:pointer}
+nav button.on{background:var(--g);color:#fff;border-color:var(--g)}
+main{max-width:1050px;margin:auto;padding:6px 14px 60px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.card{background:var(--card);border:1px solid #e7dfc8;border-radius:16px;padding:16px;box-shadow:0 2px 8px #0001}
+.big{font-size:30px;font-weight:800;color:var(--g)}.lbl{color:var(--mut)}
+h2{color:var(--g);margin:22px 0 10px}
+.cal{display:grid;grid-template-columns:repeat(7,1fr);gap:6px}
+.dow{text-align:center;color:var(--mut);font-weight:700;padding:6px}
+.day{background:#fff;border:1px solid #e7dfc8;border-radius:12px;min-height:74px;padding:8px;cursor:pointer}
+.day b{font-size:17px}.day small{display:block;color:var(--mut)}
+.day.booked{background:#fde8e8;border-color:#f3b8b8}.day.today{outline:2px solid var(--gold)}
+.day.free:hover{border-color:var(--g2)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}
+label{display:block;font-size:14px;color:var(--mut);margin-bottom:4px}
+input,select,textarea{padding:10px;border:1px solid #cfc6a8;border-radius:10px;font-size:16px;background:#fff;width:100%}
+.f{flex:1;min-width:140px}
+.btn{background:var(--g);color:#fff;border:0;padding:11px 22px;border-radius:12px;font-size:16px;cursor:pointer}
+.btn.alt{background:#fff;color:var(--g);border:1px solid var(--g)}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:14px;overflow:hidden}
+th,td{padding:10px;border-bottom:1px solid #eee5cd;text-align:right}th{background:#f1ead2}
+.pill{padding:2px 10px;border-radius:99px;font-size:13px;background:#e6f4ea;color:var(--g)}
+.pill.r{background:#fde8e8;color:var(--red)}
+.fac{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.fac .card{text-align:center;font-size:18px}.fac .ic{font-size:40px}
+.hide{display:none}.del{color:var(--red);background:none;border:0;cursor:pointer;font-size:16px}
+@media print{nav,.noprint{display:none}}
+</style></head><body>
+<header><div class="logo">W</div><h1>استراحة دبليو — بركاء</h1><div class="sub">استراحة فاخرة صُممت لتتميّز · Luxury Farm, Uniquely Designed</div>
+<a class="wa" href="https://wa.me/96877217726" target="_blank">للحجز واتساب فقط</a></header>
+<nav>
+<button data-t="home" class="on">الرئيسية</button><button data-t="cal">تقويم الحجوزات</button><button data-t="book">الحجوزات</button><button data-t="exp">الدخل والمصاريف</button><button data-t="rep">التقارير</button><button data-t="fac">المرافق</button>
+</nav>
+<main>
+<section id="home">
+<h2>نظرة هذا الشهر</h2><div class="grid" id="stats"></div>
+<h2>أقرب الحجوزات</h2><div id="upcoming"></div>
+</section>
+<section id="cal" class="hide">
+<div class="row"><button class="btn alt" onclick="moveMonth(-1)">الشهر السابق</button><h2 id="calTitle" style="flex:1;text-align:center"></h2><button class="btn alt" onclick="moveMonth(1)">الشهر التالي</button></div>
+<p class="lbl">الأحمر = محجوز · الأبيض = شاغر (اضغط يومًا شاغرًا لإضافة حجز)</p>
+<div class="cal" id="calendar"></div>
+</section>
+<section id="book" class="hide">
+<h2>إضافة حجز</h2><div class="card"><div class="row">
+<div class="f"><label>اسم العميل</label><input id="bName"></div>
+<div class="f"><label>الهاتف</label><input id="bPhone" inputmode="tel"></div>
+<div class="f"><label>من تاريخ</label><input id="bFrom" type="date"></div>
+<div class="f"><label>إلى تاريخ</label><input id="bTo" type="date"></div>
+<div class="f"><label>المبلغ الكلي (ر.ع)</label><input id="bTotal" type="number" min="0"></div>
+<div class="f"><label>العربون (ر.ع)</label><input id="bDep" type="number" min="0"></div>
+<div class="f"><label>المناسبة</label><select id="bOcc"><option>عائلي</option><option>عرس</option><option>حفلة</option><option>تجمع</option><option>أخرى</option></select></div>
+<div class="f"><label>ملاحظات</label><input id="bNote"></div>
+<button class="btn" onclick="addBooking()">حفظ الحجز</button></div></div>
+<h2>كل الحجوزات</h2><div id="bookList"></div>
+</section>
+<section id="exp" class="hide">
+<h2>إدخال صرف</h2><div class="card"><div class="row">
+<div class="f"><label>وجه الصرف</label><select id="eCat"><option>صيانة</option><option>تأثيث</option><option>تنظيف</option><option>كهرباء وماء</option><option>مستلزمات</option><option>تسويق</option><option>أخرى</option></select></div>
+<div class="f"><label>التاريخ</label><input id="eDate" type="date"></div>
+<div class="f"><label>المبلغ (ر.ع)</label><input id="eAmt" type="number" min="0"></div>
+<div class="f"><label>ملاحظات</label><input id="eNote" placeholder="على ماذا حصل الصرف؟"></div>
+<button class="btn" onclick="addExpense()">حفظ الصرف</button></div></div>
+<h2>سجل المصاريف</h2><div id="expList"></div>
+</section>
+<section id="rep" class="hide">
+<h2>تقرير فترة مختارة</h2><div class="card"><div class="row">
+<div class="f"><label>من</label><input id="rFrom" type="date"></div>
+<div class="f"><label>إلى</label><input id="rTo" type="date"></div>
+<button class="btn" onclick="report()">استخراج التقرير</button>
+<button class="btn alt noprint" onclick="window.print()">طباعة / PDF</button>
+<button class="btn alt noprint" onclick="exportCSV()">تصدير Excel</button></div></div>
+<div id="repOut" style="margin-top:14px"></div>
+</section>
+<section id="fac" class="hide">
+<h2>مرافق الاستراحة</h2><div class="fac" id="facList"></div>
+<div class="card" style="margin-top:14px"><div class="row">
+<div class="f"><label>إضافة مرفق</label><input id="fName" placeholder="اسم المرفق"></div>
+<button class="btn" onclick="addFac()">إضافة</button></div>
+<p class="lbl">الصور والتفاصيل في حساب إنستغرام: <a href="https://www.instagram.com/wfarm.barka" target="_blank">@wfarm.barka</a></p></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let db=JSON.parse(localStorage.getItem('wfarm')||'{"bookings":[],"expenses":[],"facilities":[["🛁","جاكوزي"],["🌴","مساحات خضراء وممرات للمشي"],["⚽","ملعب ومنطقة حفلات"],["💍","مناسبات وأعراس"]]}');
+const save=()=>localStorage.setItem('wfarm',JSON.stringify(db));
+const fmt=n=>(+n||0).toLocaleString('ar-OM',{maximumFractionDigits:3})+' ر.ع';
+const days=(a,b)=>Math.round((new Date(b)-new Date(a))/864e5)+1;
+let cur=new Date();cur.setDate(1);
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));b.classList.add('on');['home','cal','book','exp','rep','fac'].forEach(t=>$(t).classList.toggle('hide',t!==b.dataset.t));render()});
+function bookedOn(d){return db.bookings.find(b=>d>=b.from&&d<=b.to)}
+function render(){
+ const now=new Date(),ym=now.toISOString().slice(0,7);
+ const mb=db.bookings.filter(b=>b.from.startsWith(ym)),me=db.expenses.filter(e=>e.date.startsWith(ym));
+ const inc=mb.reduce((s,b)=>s+ +b.total,0),exp=me.reduce((s,e)=>s+ +e.amt,0);
+ const bd=mb.reduce((s,b)=>s+days(b.from,b.to),0);
+ $('stats').innerHTML=[['أيام محجوزة هذا الشهر',bd],['دخل حجوزات الشهر',fmt(inc)],['مصاريف الشهر',fmt(exp)],['صافي الشهر',fmt(inc-exp)],['حجوزات قادمة',db.bookings.filter(b=>b.to>=now.toISOString().slice(0,10)).length]].map(x=>`<div class="card"><div class="big">${x[1]}</div><div class="lbl">${x[0]}</div></div>`).join('');
+ const up=db.bookings.filter(b=>b.to>=now.toISOString().slice(0,10)).sort((a,b)=>a.from.localeCompare(b.from)).slice(0,5);
+ $('upcoming').innerHTML=up.length?tbl(up):'<p class="lbl">لا حجوزات قادمة بعد.</p>';
+ renderCal();
+ $('bookList').innerHTML=db.bookings.length?tbl([...db.bookings].sort((a,b)=>b.from.localeCompare(a.from)),true):'<p class="lbl">لا حجوزات.</p>';
+ $('expList').innerHTML=db.expenses.length?`<table><tr><th>التاريخ</th><th>وجه الصرف</th><th>المبلغ</th><th>ملاحظات</th><th></th></tr>${[...db.expenses].sort((a,b)=>b.date.localeCompare(a.date)).map(e=>`<tr><td>${e.date}</td><td><span class="pill">${e.cat}</span></td><td>${fmt(e.amt)}</td><td>${e.note||''}</td><td><button class="del" onclick="delExp(${e.id})">حذف</button></td></tr>`).join('')}</table>`:'<p class="lbl">لا مصاريف.</p>';
+ $('facList').innerHTML=db.facilities.map((f,i)=>`<div class="card"><div class="ic">${f[0]}</div>${f[1]}<br><button class="del" onclick="delFac(${i})">حذف</button></div>`).join('');
+}
+function tbl(list,del){return `<table><tr><th>العميل</th><th>الهاتف</th><th>من</th><th>إلى</th><th>أيام</th><th>الكلي</th><th>العربون</th><th>المتبقي</th><th>المناسبة</th>${del?'<th></th>':''}</tr>${list.map(b=>`<tr><td>${b.name}</td><td>${b.phone||''}</td><td>${b.from}</td><td>${b.to}</td><td>${days(b.from,b.to)}</td><td>${fmt(b.total)}</td><td>${fmt(b.dep)}</td><td><span class="pill ${b.total-b.dep>0?'r':''}">${fmt(b.total-b.dep)}</span></td><td>${b.occ}</td>${del?`<td><button class="del" onclick="delBook(${b.id})">حذف</button></td>`:''}</tr>`).join('')}</table>`}
+function renderCal(){
+ const y=cur.getFullYear(),m=cur.getMonth();
+ $('calTitle').textContent=cur.toLocaleDateString('ar-OM',{month:'long',year:'numeric'});
+ const first=new Date(y,m,1),n=new Date(y,m+1,0).getDate(),today=new Date().toISOString().slice(0,10);
+ let h=['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'].map(d=>`<div class="dow">${d}</div>`).join('');
+ for(let i=0;i<first.getDay();i++)h+='<div></div>';
+ for(let d=1;d<=n;d++){const ds=`${y}-${String(m+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`,b=bookedOn(ds);
+  h+=`<div class="day ${b?'booked':'free'} ${ds===today?'today':''}" onclick="pickDay('${ds}')"><b>${d}</b><small>${b?'محجوز: '+b.name:'شاغر'}</small></div>`}
+ $('calendar').innerHTML=h;
+}
+function moveMonth(x){cur.setMonth(cur.getMonth()+x);renderCal()}
+function pickDay(ds){if(bookedOn(ds))return;$('bFrom').value=ds;$('bTo').value=ds;document.querySelector('[data-t=book]').click()}
+function addBooking(){const b={id:Date.now(),name:$('bName').value.trim(),phone:$('bPhone').value.trim(),from:$('bFrom').value,to:$('bTo').value||$('bFrom').value,total:+$('bTotal').value||0,dep:+$('bDep').value||0,occ:$('bOcc').value,note:$('bNote').value};
+ if(!b.name||!b.from)return alert('أدخل اسم العميل وتاريخ الحجز');
+ if(b.to<b.from)return alert('تاريخ النهاية قبل البداية');
+ for(let d=new Date(b.from);d<=new Date(b.to);d.setDate(d.getDate()+1)){if(bookedOn(d.toISOString().slice(0,10)))return alert('يوجد حجز متداخل في هذه الفترة')}
+ db.bookings.push(b);save();render();alert('تم حفظ الحجز')}
+function delBook(id){if(confirm('حذف الحجز؟')){db.bookings=db.bookings.filter(b=>b.id!==id);save();render()}}
+function addExpense(){const e={id:Date.now(),cat:$('eCat').value,date:$('eDate').value||new Date().toISOString().slice(0,10),amt:+$('eAmt').value||0,note:$('eNote').value};
+ if(!e.amt)return alert('أدخل مبلغ الصرف');db.expenses.push(e);save();render();alert('تم حفظ الصرف')}
+function delExp(id){if(confirm('حذف الصرف؟')){db.expenses=db.expenses.filter(e=>e.id!==id);save();render()}}
+function addFac(){const n=$('fName').value.trim();if(!n)return;db.facilities.push(['🌿',n]);save();render()}
+function delFac(i){db.facilities.splice(i,1);save();render()}
+function periodData(){const f=$('rFrom').value,t=$('rTo').value;if(!f||!t)return null;
+ const bs=db.bookings.filter(b=>b.to>=f&&b.from<=t),es=db.expenses.filter(e=>e.date>=f&&e.date<=t);
+ const bd=bs.reduce((s,b)=>s+days(b.from<f?f:b.from,b.to>t?t:b.to),0),tot=days(f,t);
+ const inc=bs.reduce((s,b)=>s+ +b.total,0),dep=bs.reduce((s,b)=>s+ +b.dep,0),exp=es.reduce((s,e)=>s+ +e.amt,0);
+ return{f,t,bs,es,bd,tot,inc,dep,exp}}
+function report(){const p=periodData();if(!p)return alert('اختر فترة التقرير');
+ const cats={};p.es.forEach(e=>cats[e.cat]=(cats[e.cat]||0)+ +e.amt);
+ $('repOut').innerHTML=`<div class="grid">
+ ${[['أيام الحجز الفعلية',p.bd+' من '+p.tot],['نسبة الإشغال',Math.round(p.bd/p.tot*100)+'%'],['الدخل',fmt(p.inc)],['العربون المستلم',fmt(p.dep)],['المتبقي',fmt(p.inc-p.dep)],['الصرف',fmt(p.exp)],['صافي الربح',fmt(p.inc-p.exp)]].map(x=>`<div class="card"><div class="big">${x[1]}</div><div class="lbl">${x[0]}</div></div>`).join('')}</div>
+ <h2>الصرف بحسب وجهه</h2>${Object.keys(cats).length?`<table><tr><th>وجه الصرف</th><th>المبلغ</th></tr>${Object.entries(cats).map(([k,v])=>`<tr><td>${k}</td><td>${fmt(v)}</td></tr>`).join('')}</table>`:'<p class="lbl">لا مصاريف في الفترة.</p>'}
+ <h2>حجوزات الفترة</h2>${p.bs.length?tbl(p.bs):'<p class="lbl">لا حجوزات في الفترة.</p>'}`}
+function exportCSV(){const p=periodData();if(!p)return alert('اختر فترة التقرير');
+ let csv='النوع,الاسم/الوجه,من,إلى,المبلغ,العربون,ملاحظات\n';
+ p.bs.forEach(b=>csv+=`حجز,${b.name},${b.from},${b.to},${b.total},${b.dep},${b.note||''}\n`);
+ p.es.forEach(e=>csv+=`صرف,${e.cat},${e.date},,${e.amt},,${e.note||''}\n`);
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='wfarm-report.csv';a.click()}
+const today=new Date().toISOString().slice(0,10);
+$('eDate').value=today;$('rFrom').value=today.slice(0,8)+'01';$('rTo').value=today;render();
+</script></body></html>
